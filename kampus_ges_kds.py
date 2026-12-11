@@ -5,11 +5,25 @@ import pydeck as pdk
 import numpy as np
 import os
 import glob
+import math
+import functools
+import io
 
 st.set_page_config(page_title="ETÜ Kampüs GES Karar Destek Simülatörü", layout="wide")
 
+
+def _streamlit_surumu():
+    try:
+        return tuple(int(p) for p in st.__version__.split(".")[:2])
+    except Exception:
+        return (0, 0)
+
+
+# Streamlit >= 1.50: width="stretch"; daha eski sürümler: use_container_width=True (geriye uyumluluk)
+GENIS = {"width": "stretch"} if _streamlit_surumu() >= (1, 50) else {"use_container_width": True}
+
 # ==============================================================================
-# OTURUM DURUMU VE SABİTLER (PVsyst VC2 - 07/12/2026 RAPORU BAZ ALINMIŞTIR)
+# SABİTLER VE VERİ (PVsyst V8.1.8 — VC2, 07/12/2026 simülasyon raporu)
 # ==============================================================================
 VARSAYILAN_BINALAR = [
     "Mühendislik Fakültesi", "Kütüphane", "İktisadi ve İdari Bilimler Fakültesi",
@@ -17,66 +31,128 @@ VARSAYILAN_BINALAR = [
     "Rektörlük", "Konukevi", "Fen ve Spor Bilimleri Fakültesi"
 ]
 
-if "secili_binalar" not in st.session_state:
-    st.session_state.secili_binalar = list(VARSAYILAN_BINALAR)
-
-def sifirla():
-    st.session_state.secili_binalar = []
-
-def tam_kampus_sec():
-    st.session_state.secili_binalar = list(VARSAYILAN_BINALAR)
-
-# --- BİNA VERİTABANI ---
+# --- BİNA VERİTABANI (PVsyst VC2 3B sahnesi) ---
 tum_binalar = {
-    "Mühendislik Fakültesi": {"uygun": "Evet", "kwp": 423.40, "panel": 730, "lat": 39.91966, "lon": 41.24011, "not": "Tam güney 1. öncelik."},
-    "Kütüphane": {"uygun": "Evet", "kwp": 200.68, "panel": 346, "lat": 39.91944, "lon": 41.23863, "not": "Çapraz beşik çatı."},
-    "Rektörlük": {"uygun": "Evet", "kwp": 261.00, "panel": 450, "lat": 39.91802, "lon": 41.24109, "not": "Gölge payı bırakıldı."},
-    "Garaj": {"uygun": "Evet", "kwp": 276.08, "panel": 476, "lat": 39.92882, "lon": 41.23732, "not": "İlk faz modellenen blok."},
+    "Mühendislik Fakültesi": {"uygun": "Evet", "kwp": 423.40, "panel": 730, "lat": 39.91966, "lon": 41.24011, "not": "Güney, batı ve doğu eğimli yüzeyler; cam ışıklık ve teraslar boş bırakıldı."},
+    "Kütüphane": {"uygun": "Evet", "kwp": 200.68, "panel": 346, "lat": 39.91944, "lon": 41.23863, "not": "Çapraz beşik çatı; güneydoğu ve güneybatı yüzeyleri."},
+    "Rektörlük": {"uygun": "Evet", "kwp": 261.00, "panel": 450, "lat": 39.91802, "lon": 41.24109, "not": "Kule arkalarında gölge payı bırakıldı."},
+    "Garaj": {"uygun": "Evet", "kwp": 276.08, "panel": 476, "lat": 39.92882, "lon": 41.23732, "not": "Engelsiz eğimli düz çatı."},
     "YÜTAM": {"uygun": "Evet", "kwp": 215.76, "panel": 372, "lat": 39.92254, "lon": 41.24083, "not": "Temiz kırma çatı."},
-    "Sağlık Bilimleri Fakültesi": {"uygun": "Evet", "kwp": 161.82, "panel": 279, "lat": 39.91804, "lon": 41.23716, "not": "Baca poligonu kesildi."},
-    "Konukevi": {"uygun": "Evet", "kwp": 29.58, "panel": 51, "lat": 39.91939, "lon": 41.22548, "not": "Havalandırma boşluğu."},
+    "Sağlık Bilimleri Fakültesi": {"uygun": "Evet", "kwp": 161.82, "panel": 279, "lat": 39.91804, "lon": 41.23716, "not": "Baca ve çatı kapağı çevresi boş bırakıldı."},
+    "Konukevi": {"uygun": "Evet", "kwp": 29.58, "panel": 51, "lat": 39.91939, "lon": 41.22548, "not": "Mahya bacaları için güvenlik boşluğu."},
     "Yemekhane": {"uygun": "Evet", "kwp": 156.60, "panel": 270, "lat": 39.92210, "lon": 41.23636, "not": "Eğimli kavisli çatı."},
     "Yaşam Merkezi": {"uygun": "Evet", "kwp": 98.02, "panel": 169, "lat": 39.92137, "lon": 41.23516, "not": "Serbest çokgen yerleşim."},
-    "İktisadi ve İdari Bilimler Fakültesi": {"uygun": "Evet", "kwp": 298.70, "panel": 515, "lat": 39.91727, "lon": 41.23575, "not": "5 aktif yüzey modeli."},
-    "Fen ve Spor Bilimleri Fakültesi": {"uygun": "Evet", "kwp": 116.58, "panel": 201, "lat": 39.92621, "lon": 41.24123, "not": "Sadece idari kanat."},
+    "İktisadi ve İdari Bilimler Fakültesi": {"uygun": "Evet", "kwp": 298.70, "panel": 515, "lat": 39.91727, "lon": 41.23575, "not": "Beş aktif yüzey."},
+    "Fen ve Spor Bilimleri Fakültesi": {"uygun": "Evet", "kwp": 116.58, "panel": 201, "lat": 39.92621, "lon": 41.24123, "not": "Yalnızca idari kanat."},
 
-    "Spor Salonu": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92667, "lon": 41.24044, "not": "Kavisli (tonoz/membran) statik elverişsiz."},
-    "Tribün": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92537, "lon": 41.23610, "not": "Konsol çelik kar yükü çökme riski."},
-    "Cami": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92355, "lon": 41.23582, "not": "Kubbeli mimari uygun değil."},
-    "Kız Yurdu": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92073, "lon": 41.22391, "not": "Bağımsız abonelik (mahsuplaşma dışı)."},
-    "Lojmanlar": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92208, "lon": 41.21847, "not": "Bireysel mesken (Aras Elektrik) aboneliği."}
+    "Spor Salonu": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92667, "lon": 41.24044, "not": "Kavisli (tonoz) çelik çatı; statik açıdan elverişsiz."},
+    "Tribün": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92537, "lon": 41.23610, "not": "Konsol çelik çatı; kar yükü altında göçme riski."},
+    "Cami": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92355, "lon": 41.23582, "not": "Kubbeli mimari; yerleşime uygun değil."},
+    "Kız Yurdu": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92073, "lon": 41.22391, "not": "Bağımsız abonelik; kurumsal mahsuplaşma kapsamı dışında."},
+    "Lojmanlar": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92208, "lon": 41.21847, "not": "Bireysel mesken aboneliği; kurumsal mahsuplaşma kapsamı dışında."}
 }
+UYGUN_BINALAR = [b for b, v in tum_binalar.items() if v["uygun"] == "Evet"]
 
-# --- GERÇEK ETÜ ELEKTRİK TÜKETİM VERİLERİ (2023-2025) ---
+# --- ETÜ RESMİ ELEKTRİK TÜKETİM KAYITLARI (kWh) ---
 ETU_TUKETIM = {
     "2023": 3_983_231.00,
     "2024": 3_693_674.00,
-    "2025": 3_900_128.72,  # Kurumsal tüketim kaydındaki 3 900 128 720 ifadesi 3 ondalıklı küsürat (3.900.128,720 kWh) olarak işlenmiştir.
+    "2025": 3_900_128.72,
 }
 ETU_ORT_TUKETIM = float(np.mean(list(ETU_TUKETIM.values())))
 
-# --- PVSYST VC2 BAZ PARAMETRELERİ ---
-CAP_FULL = 2238.22           # kWp (3859 x 580 Wp)
-PANEL_FULL = 3859            # Adet
-INV_FULL = 16                # Adet (Sunny Tripower 125)
+# --- PVsyst VC2 BAZ PARAMETRELERİ ---
+CAP_FULL = 2238.22           # kWp (3.859 x 580 Wp)
+PANEL_FULL = 3859            # adet
 GEN_FULL = 3_617_987.0       # kWh/yıl
-ESOLAR_FULL = 1_260_624.0    # kWh/yıl (Öz tüketim)
-EGRID_FULL = 2_357_363.0     # kWh/yıl (Şebekeye satış)
-EUSER_PVSYST = 2_073_000.0   # kWh/yıl (PVsyst modelindeki kampüs yük profili)
+ESOLAR_FULL = 1_260_624.0    # kWh/yıl (öz tüketim)
+EGRID_FULL = 2_357_363.0     # kWh/yıl (şebekeye satış)
+EUSER_PVSYST = 2_073_000.0   # kWh/yıl (PVsyst VC2 saatlik yük profili)
+OZGUL_VERIM = GEN_FULL / CAP_FULL  # kWh/kWp/yıl
 
-# Dinamik öz tüketim doygunluk katsayısı (tam kampüste birebir 1.260.624 kWh verir)
+# Öz tüketim doygunluk eğrisi: tam kampüs üretiminde PVsyst E_Solar değerini birebir verir.
 E_MAX_DAY = 1_420_000.0
 K_SAT = -np.log(1.0 - ESOLAR_FULL / E_MAX_DAY)
 
+# --- EKONOMİK VARSAYIMLAR (VC2) ---
+PROJE_OMRU = 25
+ENFLASYON = 0.02
+BOZUNUM = 0.004
+TARIFE_SATIS_Y1 = 0.04720        # €/kWh, LÜ-2 veriş yönlü dağıtım bedeli düşülmüş net satış bedeli
+TARIFE_OZTUK_Y1 = 0.12000        # €/kWh, kamu OG perakende birim maliyeti
+ALIM_SURESI = 10                 # yıl, ihtiyaç fazlası enerjinin tarifeden satın alınma süresi
+SURE_SONU_DUSUS = 0.37           # alım süresi sonunda satış bedeli düşüşü
+PPA_VARSAYILAN = 0.100           # €/kWh, ESCO/YİD ikili anlaşma birim fiyatı (parametrik)
+KVK_ZARAR_SURESI = 5             # KVK Md. 9: zarar en fazla 5 yıl mahsup edilir
+VUK_OMUR = 10                    # yıl, amortisman süresi (hurda değeri 0)
+
+# --- İNVERTÖR KATALOĞU (AC kademe) ---
+# 125 kW kademesi VC2 birim fiyatlarıdır; küçük kademeler parametrik piyasa tahminidir (teklifle güncellenmelidir).
+INVERTOR_KATALOGU = (
+    ("Sunny Tripower 125", 125, 5500.0, 1500.0),
+    ("Sunny Tripower 50", 50, 3000.0, 800.0),
+    ("Sunny Tripower X 30", 30, 2300.0, 600.0),
+    ("Sunny Tripower X 15", 15, 1600.0, 400.0),
+)
+DC_AC_HEDEF = 1.12               # VC2 nominal güç oranı
+INV_LCE_KG_PER_KW = 323.0 / 125.0
+
+# --- PVsyst VC2 GÖMÜLÜ KARBON (LCE) KALEMLERİ ---
+LCE_MODUL_FULL_T = 3833.068      # tCO2 (1.713 kgCO2/kWp)
+LCE_SEHPA_FULL_T = 391.396       # tCO2 (3,26 kgCO2/kg)
+SEHPA_KG_FULL = 120_000.0
+SEBEKE_EMISYON = 0.489           # kgCO2/kWh (IEA, Türkiye)
+
+# --- PVsyst VC2 RAPORUNDA YAYIMLANAN DEĞERLER (mutabakat referansı) ---
+PVSYST_VC2_OZET = {
+    "CAPEX (€)": 1_282_006.85,
+    "1. Yıl OPEX (€)": 32_278.00,
+    "Ortalama OPEX, enflasyonsuz (€/yıl)": 32_864.67,
+    "Ortalama OPEX, enflasyonlu (€/yıl)": 42_191.49,
+    "NBD (€)": 1_370_781.05,
+    "İKO (%)": 18.36,
+    "Geri Ödeme Süresi (yıl)": 7.1,
+    "Yatırımın Geri Dönüşü (%)": 106.9,
+    "Yıllık Üretim (kWh)": 3_617_987.0,
+    "Öz Tüketim E_Solar (kWh)": 1_260_624.0,
+    "Şebekeye Satış E_Grid (kWh)": 2_357_363.0,
+    "LCOE (€/kWh)": 0.0579,
+}
+# Yıl: (Elektrik satışı, İşletme gideri, Öz tüketim tasarrufu, Birikmiş kâr)
+PVSYST_VC2_YILLIK = {
+    1: (111268, 32278, 151275, -1067807), 2: (113039, 32924, 153683, -865494),
+    3: (114838, 33582, 156130, -674407), 4: (116667, 34254, 158615, -493925),
+    5: (118524, 34939, 161141, -323459), 6: (120411, 35638, 163706, -162454),
+    7: (122328, 36350, 166312, -10385), 8: (124275, 37077, 168960, 133243),
+    9: (126254, 37819, 171650, 268899), 10: (128264, 38575, 174382, 397025),
+    11: (80483, 39347, 177159, 495551), 12: (80161, 49252, 179979, 584093),
+    13: (79840, 40936, 182844, 670699), 14: (79521, 41755, 185755, 751907),
+    15: (79203, 42590, 188712, 828060), 16: (78886, 43442, 191717, 899476),
+    17: (78571, 44311, 194769, 966456), 18: (78256, 45197, 197869, 1029280),
+    19: (77943, 46101, 201019, 1088210), 20: (77631, 47023, 204220, 1143492),
+    21: (77321, 47963, 207471, 1195355), 22: (77012, 48923, 210774, 1244014),
+    23: (76704, 49901, 214129, 1289670), 24: (76397, 50899, 217538, 1332512),
+    25: (76091, 63712, 221001, 1370781),
+}
+
+IS_MODELI_ADLARI = {
+    "kamu": "Kamu / ETÜ (vergi dışı)",
+    "ticari": "Ticari öz tüketim / iktisadi işletme",
+    "esco": "ESCO / YİD (ikili anlaşma ile satış)",
+}
+
+
 # ==============================================================================
-# YARDIMCI FİNANSAL VE MÜHENDİSLİK EKONOMİSİ FONKSİYONLARI
+# FİNANSAL VE MÜHENDİSLİK EKONOMİSİ FONKSİYONLARI
 # ==============================================================================
 def resim_bul(dosya_adi_koku):
     bulunan = glob.glob(f"{dosya_adi_koku}.*")
     return bulunan[0] if bulunan else None
 
-def ivo_hesapla(nakit_akislari):
-    """NŞD = 0 denklemini sağlayan İç Verim Oranını (İVO/IRR) ikiye bölme yöntemiyle hesaplar."""
+
+def iko_hesapla(nakit_akislari):
+    """NBD = 0 denklemini sağlayan İç Kârlılık Oranını (İKO) ikiye bölme yöntemiyle hesaplar.
+    Geleneksel (tek işaret değişimli) akışlar için tekil kök verir; iskontosuz toplam <= 0 ise None döner."""
     if sum(nakit_akislari) <= 0:
         return None
     low, high = -0.95, 5.0
@@ -89,29 +165,32 @@ def ivo_hesapla(nakit_akislari):
             high = mid
     return (low + high) / 2.0
 
+
+def isaret_degisimi(nakit_akislari):
+    isaretler = [np.sign(c) for c in nakit_akislari if abs(c) > 1e-9]
+    return sum(1 for a, b in zip(isaretler, isaretler[1:]) if a != b)
+
+
 def faktor_p_a(i, n):
     if i == 0:
         return float(n)
     return ((1.0 + i) ** n - 1.0) / (i * ((1.0 + i) ** n))
 
+
 def faktor_a_p(i, n):
     return 1.0 / faktor_p_a(i, n)
 
-def faktor_a_f(i, n):
-    if i == 0:
-        return 1.0 / float(n)
-    return i / (((1.0 + i) ** n) - 1.0)
 
 def faktor_f_p(i, n):
     return (1.0 + i) ** n
 
-def amortisman_programi(capex, n_yil=10, yontem="Doğrusal (DA)"):
-    """10 yıllık VUK amortisman paylarını ve defter değerlerini hesaplar (HD = 0)."""
-    paylar = []
-    defter = []
-    kalan = capex
+
+def amortisman_programi(tutar, n_yil=VUK_OMUR, yontem="Doğrusal (DA)"):
+    """n yıllık amortisman paylarını ve yıl sonu defter değerlerini hesaplar (hurda değeri = 0)."""
+    paylar, defter = [], []
+    kalan = tutar
     if yontem == "Doğrusal (DA)":
-        yillik = capex / n_yil
+        yillik = tutar / n_yil
         for _ in range(n_yil):
             paylar.append(yillik)
             kalan = max(0.0, kalan - yillik)
@@ -119,25 +198,25 @@ def amortisman_programi(capex, n_yil=10, yontem="Doğrusal (DA)"):
     elif yontem == "YTAA":
         toplam_yil = n_yil * (n_yil + 1) / 2.0
         for t in range(1, n_yil + 1):
-            ap = ((n_yil - t + 1) / toplam_yil) * capex
+            ap = ((n_yil - t + 1) / toplam_yil) * tutar
             paylar.append(ap)
             kalan = max(0.0, kalan - ap)
             defter.append(kalan)
-    else:  # ÇABA -> Doğrusala Dönüşen Karma (VUK %20, son yılda bakiye kapanır)
-        oran_caba = min(0.40, 2.0 / n_yil)
+    else:  # Karma: azalan bakiyeler (normal oranın 2 katı, en fazla %50) -> doğrusala geçiş
+        oran_ab = min(0.50, 2.0 / n_yil)
         donusum_yapildi = False
         da_sabit = 0.0
         for t in range(1, n_yil + 1):
             kalan_omur = n_yil - t + 1
             if not donusum_yapildi:
-                ap_caba = kalan * oran_caba
+                ap_ab = kalan * oran_ab
                 ap_da = kalan / kalan_omur
-                if ap_da >= ap_caba:
+                if ap_da >= ap_ab:
                     donusum_yapildi = True
                     da_sabit = ap_da
                     ap = da_sabit
                 else:
-                    ap = ap_caba
+                    ap = ap_ab
             else:
                 ap = da_sabit
             paylar.append(ap)
@@ -145,300 +224,818 @@ def amortisman_programi(capex, n_yil=10, yontem="Doğrusal (DA)"):
             defter.append(kalan)
     return paylar, defter
 
+
+def kvk_vergi_hesapla(ham_matrahlar, vergi_orani, zarar_suresi=KVK_ZARAR_SURESI):
+    """Yıllık ham matrahlardan, KVK Md. 9 uyarınca geçmiş yıl zararlarını en eski yıldan başlayarak
+    ve en fazla `zarar_suresi` yıl içinde mahsup ederek kurumlar vergisini hesaplar.
+    Dönüş: [(vergiye tabi gelir, mahsup edilen zarar, süresi dolan zarar, vergi), ...]"""
+    zararlar = []  # [doğduğu yıl, kalan tutar]
+    sonuc = []
+    for yil, ham in enumerate(ham_matrahlar, start=1):
+        suresi_dolan = sum(z[1] for z in zararlar if yil - z[0] > zarar_suresi)
+        zararlar = [z for z in zararlar if yil - z[0] <= zarar_suresi]
+        mahsup = 0.0
+        if ham > 0:
+            kalan = ham
+            for z in zararlar:
+                d = min(z[1], kalan)
+                z[1] -= d
+                kalan -= d
+                mahsup += d
+                if kalan <= 1e-9:
+                    break
+            zararlar = [z for z in zararlar if z[1] > 1e-9]
+            matrah = kalan
+        else:
+            matrah = 0.0
+            if ham < 0:
+                zararlar.append([yil, -ham])
+        sonuc.append((matrah, mahsup, suresi_dolan, matrah * vergi_orani))
+    return sonuc
+
+
+@functools.lru_cache(maxsize=None)
+def _invertor_dp(gerekli_birim):
+    """5 kW'lık birimlerle örtme problemi: toplam AC gücü >= gerekli olan en düşük maliyetli invertör seti."""
+    kalemler = [(int(kw // 5), ekip + kur) for _, kw, ekip, kur in INVERTOR_KATALOGU]
+    m = len(kalemler)
+    inf = float("inf")
+    maliyet = [0.0] + [inf] * gerekli_birim
+    adet = [0] + [0] * gerekli_birim
+    secim = [(0,) * m] + [None] * gerekli_birim
+    for u in range(1, gerekli_birim + 1):
+        for j, (b, c) in enumerate(kalemler):
+            onceki = max(0, u - b)
+            aday_m = maliyet[onceki] + c
+            aday_n = adet[onceki] + 1
+            if aday_m < maliyet[u] - 1e-9 or (abs(aday_m - maliyet[u]) <= 1e-9 and aday_n < adet[u]):
+                maliyet[u] = aday_m
+                adet[u] = aday_n
+                s = list(secim[onceki])
+                s[j] += 1
+                secim[u] = tuple(s)
+    return secim[gerekli_birim]
+
+
+def invertor_sec(kwp):
+    """Seçili DC güç için DC/AC <= 1,12 sağlayan en düşük maliyetli invertör kombinasyonu."""
+    gerekli_kw = kwp / DC_AC_HEDEF
+    birim = max(1, int(math.ceil(gerekli_kw / 5.0 - 1e-9)))
+    sayilar = _invertor_dp(birim)
+    ekipman = kurulum = toplam_kw = 0.0
+    parcalar = []
+    for (ad, kw, ekip, kur), n in zip(INVERTOR_KATALOGU, sayilar):
+        if n:
+            ekipman += n * ekip
+            kurulum += n * kur
+            toplam_kw += n * kw
+            parcalar.append(f"{n} × {ad}")
+    return {
+        "adet": int(sum(sayilar)), "ekipman": ekipman, "kurulum": kurulum,
+        "toplam_kw": toplam_kw, "dagilim": " + ".join(parcalar), "dc_ac": kwp / toplam_kw
+    }
+
+
 def simulasyon_hesapla(
     kwp,
     panels,
     bess_kwh=0.0,
     bess_birim_fiyat=250.0,
-    inv_yenileme_modu="pvsyst",
+    inv_yenileme_modu="gercek",
     iskonto=0.075,
     vergi_orani=0.0,
-    amortisman_yontemi="Doğrusal (DA)"
+    amortisman_yontemi="Doğrusal (DA)",
+    is_modeli="kamu",
+    ppa_fiyati=PPA_VARSAYILAN,
+    satis_tarifesi=TARIFE_SATIS_Y1,
+    oztuk_tarifesi=TARIFE_OZTUK_Y1,
+    capex_carpan=1.0,
+    verim_carpan=1.0,
+    oztuk_artis=ENFLASYON,
+    satis_artis=ENFLASYON,
+    sure_sonu_dusus=SURE_SONU_DUSUS,
+    opex_carpan=1.0,
+    detay=True,
+    iko=True,
 ):
     """
-    Seçili kapasite ve parametrelere göre 25 yıllık nakit akışı ve
-    Mühendislik Ekonomisi metriklerini (NŞD, İVO, EDYM, EDYK, LCOE, GÖS) hesaplar.
-    Tam kampüs (11 bina, BESS=0, pvsyst modu, vergi=0, iskonto=%7.5) seçildiğinde
-    PVsyst VC2 raporu ile birebir aynı sonuçları üretir.
+    Seçili kapasite, iş modeli ve parametrelere göre 25 yıllık nakit akışı ile NBD, İKO, EDYK, LCOE
+    ve geri ödeme metriklerini hesaplar.
+
+    inv_yenileme_modu:
+      "gercek" -> 12. yılda invertör ekipman + kurulum bedeli yeniden yatırım olarak harcanır,
+                  vergili modellerde aktifleştirilip 10 yıl amorti edilir (25. yılda yenileme yok).
+      "pvsyst" -> PVsyst VC2 girdisinin aynısı: 12. ve 25. yılda (ekipman / 12) tutarında işletme gideri.
+    is_modeli:
+      "kamu"   -> vergi yok; gelir = satış + öz tüketim tasarrufu.
+      "ticari" -> öz tüketim tasarrufu gider azaltımı olarak matraha girer.
+      "esco"   -> yatırımcı öz tüketilen enerjiyi ikili anlaşma (PPA) fiyatıyla üniversiteye satar;
+                  üniversitenin kalan fatura tasarrufu ayrı izlenir.
+    Vergili modellerde iskonto, vergi sonrası sermaye maliyeti SM_VS = i × (1 − t) ile yapılır.
     """
-    oran = kwp / CAP_FULL if kwp > 0 else 0.0
-    inv_sayisi = 16 if oran >= 0.999 else max(1, int(np.ceil(kwp / 140.0)))
+    if kwp <= 0:
+        return None
+    if is_modeli == "kamu":
+        vergi_orani = 0.0
+    i_eff = iskonto * (1.0 - vergi_orani)
+    oran = kwp / CAP_FULL
+    inv = invertor_sec(kwp)
+    k = capex_carpan
 
-    # 1. CAPEX KIRILIMI (Sabit + Kademeli İnvertör + Değişken Maliyetler)
-    capex_modul = panels * 120.00
-    capex_sehpa = panels * 41.50
-    capex_modul_kurulum = panels * 30.65
-    capex_inv_ekipman = inv_sayisi * 5500.00
-    capex_inv_kurulum = inv_sayisi * 1500.00
+    # 1. CAPEX KIRILIMI
+    capex_modul = panels * 120.00 * k
+    capex_sehpa = panels * 41.50 * k
+    capex_modul_kurulum = panels * 30.65 * k
+    capex_inv_ekipman = inv["ekipman"] * k
+    capex_inv_kurulum = inv["kurulum"] * k
 
-    capex_etut = 9000.00                       # Sabit (Mühendislik 5k + Ruhsat 3k + Ekonomik 1k)
-    capex_izleme_olcum = 3000.00               # Sabit (SCADA ekran 1.5k + Piranometre 1.5k)
-    capex_ayar_sevkiyat_baz = 3500.00          # Sabit (Ayarlamalar 1.5k + Sevkiyat baz 2k)
-    capex_sebeke_baz = 5000.00                 # Sabit (OG/AG bağlantı proje baz bedeli)
-    capex_sabit = capex_etut + capex_izleme_olcum + capex_ayar_sevkiyat_baz + capex_sebeke_baz  # 20.500 EUR
+    capex_etut = 9000.00 * k                    # Mühendislik + ruhsat + ekonomik analiz
+    capex_izleme_olcum = 3000.00 * k            # İzleme ekranı + piranometre
+    capex_ayar_sevkiyat_baz = 3500.00 * k       # Ayarlamalar + sevkiyat sabit payı
+    capex_sebeke_baz = 5000.00 * k              # Şebeke bağlantısı sabit payı
+    capex_sabit = capex_etut + capex_izleme_olcum + capex_ayar_sevkiyat_baz + capex_sebeke_baz
 
-    capex_bos_deg = 151500.00 * oran           # Donatı 100k + Kablo 45k + Kutu 4.5k + Parafudr 2k
-    capex_sebeke_deg = 160000.00 * oran        # Şebeke bağlantısı kapasiteye bağlı (165k - 5k)
-    capex_arazi_haz = 85000.00 * oran          # Arazi hazırlığı
-    capex_sevkiyat_deg = 10000.00 * oran       # Sevkiyat değişken (12k - 2k)
-    capex_sigorta_kur = 1500.00 * oran         # Kurulum/sevkiyat sigortası
-    capex_diger_deg = capex_bos_deg + capex_sebeke_deg + capex_arazi_haz + capex_sevkiyat_deg + capex_sigorta_kur  # 408.000 * oran
+    capex_bos_deg = 151500.00 * oran * k        # Donatı + kablo + bağlantı kutusu + parafudr
+    capex_sebeke_deg = 160000.00 * oran * k     # Şebeke bağlantısı kapasiteye bağlı pay
+    capex_cati_haz = 85000.00 * oran * k        # Çatı hazırlığı / iskele / statik düzenleme
+    capex_sevkiyat_deg = 10000.00 * oran * k
+    capex_sigorta_kur = 1500.00 * oran * k
+    capex_diger_deg = capex_bos_deg + capex_sebeke_deg + capex_cati_haz + capex_sevkiyat_deg + capex_sigorta_kur
 
-    capex_pv = capex_sabit + capex_inv_ekipman + capex_inv_kurulum + capex_modul + capex_sehpa + capex_modul_kurulum + capex_diger_deg
+    capex_pv = (capex_sabit + capex_inv_ekipman + capex_inv_kurulum + capex_modul + capex_sehpa
+                + capex_modul_kurulum + capex_diger_deg)
     capex_bess = bess_kwh * bess_birim_fiyat
     capex_toplam = capex_pv + capex_bess
 
-    # 2. OPEX (1. YIL = Tam kampüste 2.500 sabit + 29.778 değişken = 32.278 EUR)
-    opex_sabit = 2500.00
-    opex_deg = 29778.00 * oran
-    opex_bess = capex_bess * 0.015             # BESS yıllık bakım (%1.5 CAPEX)
+    # 2. OPEX (tam kampüste 1. yıl = 2.500 sabit + 29.778 değişken = 32.278 €)
+    opex_sabit = 2500.00 * opex_carpan
+    opex_deg = 29778.00 * oran * opex_carpan
+    opex_bess = capex_bess * 0.015
     opex_y1 = opex_sabit + opex_deg + opex_bess
 
-    # 3. ENERJİ ÜRETİMİ VE DİNAMİK ÖZ TÜKETİM / ŞEBEKE SATIŞI
-    uretim_y1 = GEN_FULL * oran
-    esolar_baz = min(uretim_y1 * 0.95, E_MAX_DAY * (1.0 - np.exp(-K_SAT * oran)))
+    # 3. ENERJİ: üretim, öz tüketim, şebekeye satış
+    uretim_y1 = GEN_FULL * oran * verim_carpan
+    x_enerji = uretim_y1 / GEN_FULL
+    esolar_baz = min(uretim_y1 * 0.95, E_MAX_DAY * (1.0 - np.exp(-K_SAT * x_enerji)))
     egrid_baz = max(0.0, uretim_y1 - esolar_baz)
 
     if bess_kwh > 0 and egrid_baz > 0:
-        rte = 0.88                             # Gidiş-dönüş verimi
-        dod = 0.85                             # Kullanılabilir deşarj derinliği
-        yillik_cevrim = 320.0                  # Yıllık etkin döngü
+        rte, dod, yillik_cevrim = 0.88, 0.85, 320.0
         max_depolanan = bess_kwh * dod * yillik_cevrim
         gece_ihtiyaci = max(0.0, EUSER_PVSYST - esolar_baz)
         kaydirilan_giris = min(egrid_baz, max_depolanan, gece_ihtiyaci / rte)
-        esolar_y1 = esolar_baz + (kaydirilan_giris * rte)
+        esolar_y1 = esolar_baz + kaydirilan_giris * rte
         egrid_y1 = egrid_baz - kaydirilan_giris
     else:
         esolar_y1 = esolar_baz
         egrid_y1 = egrid_baz
 
-    # 4. 25 YILLIK NAKİT AKIŞI TABLOSU
-    enflasyon = 0.02
-    bozunum = 0.004
-    tarife_satis_y1 = 0.04720                  # LÜ-2 dağıtım bedeli düşülmüş net satış tarifesi
-    tarife_oztuk_y1 = 0.12000                  # SKTT öz tüketim birim değeri
+    # 4. YILLIK AKIŞLAR
+    satis_y10 = egrid_y1 * satis_tarifesi * ((1.0 - BOZUNUM) ** (ALIM_SURESI - 1)) * ((1.0 + satis_artis) ** (ALIM_SURESI - 1))
+    amort_ilk, _ = amortisman_programi(capex_toplam, VUK_OMUR, amortisman_yontemi)
 
-    ilk_satis_geliri = egrid_y1 * tarife_satis_y1
-    ilk_oztuk_tasarruf = esolar_y1 * tarife_oztuk_y1
+    yillar = list(range(1, PROJE_OMRU + 1))
+    A = {key: [] for key in ("uretim", "esolar", "egrid", "satis", "tasarruf", "ppa", "fatura", "univ",
+                             "opex", "reinv", "gelir", "vo")}
+    for yil in yillar:
+        f_enf = (1.0 + ENFLASYON) ** (yil - 1)
+        f_boz = (1.0 - BOZUNUM) ** (yil - 1)
+        if yil <= ALIM_SURESI:
+            satis = egrid_y1 * satis_tarifesi * f_boz * ((1.0 + satis_artis) ** (yil - 1))
+        else:
+            satis = satis_y10 * (1.0 - sure_sonu_dusus) * ((1.0 - BOZUNUM) ** (yil - ALIM_SURESI))
+        fatura = esolar_y1 * oztuk_tarifesi * f_boz * ((1.0 + oztuk_artis) ** (yil - 1))
+        if is_modeli == "esco":
+            ppa = esolar_y1 * f_boz * ppa_fiyati * f_enf
+            tasarruf = 0.0
+            univ = fatura - ppa
+        else:
+            ppa = 0.0
+            tasarruf = fatura
+            univ = 0.0
 
-    amort_10, defter_10 = amortisman_programi(capex_toplam, n_yil=10, yontem=amortisman_yontemi)
+        opex = opex_y1 * f_enf
+        reinv = 0.0
+        if inv_yenileme_modu == "pvsyst":
+            if yil in (12, 25):
+                opex += (capex_inv_ekipman / 12.0) * f_enf
+        else:
+            if yil == 12:
+                reinv += (capex_inv_ekipman + capex_inv_kurulum) * f_enf
+        if bess_kwh > 0 and yil == 12:
+            reinv += capex_bess * 0.60 * f_enf
 
-    nakit_akislari = [-capex_toplam]           # Vergi sonrası (t=0..25)
-    nakit_akislari_vo = [-capex_toplam]        # Vergi öncesi (t=0..25)
+        gelir = satis + tasarruf + ppa
+        A["uretim"].append(uretim_y1 * f_boz)
+        A["esolar"].append(esolar_y1 * f_boz)
+        A["egrid"].append(egrid_y1 * f_boz)
+        A["satis"].append(satis)
+        A["tasarruf"].append(tasarruf)
+        A["ppa"].append(ppa)
+        A["fatura"].append(fatura)
+        A["univ"].append(univ)
+        A["opex"].append(opex)
+        A["reinv"].append(reinv)
+        A["gelir"].append(gelir)
+        A["vo"].append(gelir - opex - reinv)
+
+    # 5. AMORTİSMAN (ilk yatırım 1–10. yıl, 12. yıl yeniden yatırımı 12–21. yıl)
+    amort = [0.0] * PROJE_OMRU
+    for t in range(min(VUK_OMUR, PROJE_OMRU)):
+        amort[t] += amort_ilk[t]
+    reinv_12 = A["reinv"][11] if PROJE_OMRU >= 12 else 0.0
+    if reinv_12 > 0:
+        amort_re, _ = amortisman_programi(reinv_12, VUK_OMUR, amortisman_yontemi)
+        for j, p in enumerate(amort_re):
+            if 11 + j < PROJE_OMRU:
+                amort[11 + j] += p
+
+    # 6. KURUMLAR VERGİSİ (KVK Md. 9, 5 yıllık zarar mahsubu)
+    if vergi_orani > 0:
+        ham = [A["gelir"][t] - A["opex"][t] - amort[t] for t in range(PROJE_OMRU)]
+        vergi_det = kvk_vergi_hesapla(ham, vergi_orani)
+        ham_amortsiz = [A["gelir"][t] - A["opex"][t] for t in range(PROJE_OMRU)]
+        vergi_amortsiz = [v[3] for v in kvk_vergi_hesapla(ham_amortsiz, vergi_orani)]
+    else:
+        ham = [0.0] * PROJE_OMRU
+        vergi_det = [(0.0, 0.0, 0.0, 0.0)] * PROJE_OMRU
+        vergi_amortsiz = [0.0] * PROJE_OMRU
+
+    # 7. NAKİT AKIŞI VE METRİKLER
+    nakit = [-capex_toplam]
+    nakit_vo = [-capex_toplam]
     tablo = [{
-        "Yıl": 0, "Elektrik Satışı": 0.0, "Öz Kaynak": capex_toplam,
-        "İşletme Gideri": 0.0, "Amortisman Payı": 0.0, "Vergiye Tabi Gelir": 0.0,
-        "Vergiler": 0.0, "Net Kâr": 0.0, "Öz Tüketim Tasarrufu": 0.0,
-        "Vergi Öncesi N.A.": -capex_toplam,
+        "Yıl": 0, "Üretim (kWh)": 0.0, "Öz Tüketim (kWh)": 0.0, "Şebekeye Satış (kWh)": 0.0,
+        "Elektrik Satışı": 0.0, "Öz Tüketim Tasarrufu": 0.0, "PPA Geliri": 0.0,
+        "Fatura Değeri (Tarife)": 0.0, "Üniversite Net Tasarrufu": 0.0,
+        "Öz Kaynak": capex_toplam, "İşletme Gideri": 0.0, "Yenileme Yatırımı": 0.0,
+        "Amortisman Payı": 0.0, "Mahsup Edilen Zarar": 0.0, "Vergiye Tabi Gelir": 0.0,
+        "Vergiler": 0.0, "Net Kâr": 0.0, "Vergi Öncesi N.A.": -capex_toplam,
         "Yıllık Net Nakit Akışı": -capex_toplam, "İskontolu Nakit Akışı": -capex_toplam,
-        "Birikmiş İskontolu Kâr": -capex_toplam, "Birikmiş Basit Nakit": -capex_toplam,
-        "% İtfa": 0.0
+        "Birikmiş İskontolu Kâr": -capex_toplam, "Birikmiş Basit Nakit": -capex_toplam, "% İtfa": 0.0
     }]
-
     gsd = 0.0
     msd = capex_toplam
     kum_isk = -capex_toplam
     kum_basit = -capex_toplam
-    gos_isk = None
-    gos_basit = None
-    pv_uretim = 0.0
-    devreden_zarar = 0.0
-    vergi_kalkani_pv = 0.0
-    vergi_kalkani_top = 0.0
+    gos_isk = gos_basit = None
+    pv_uretim_i = 0.0
+    pv_maliyet_i = capex_toplam
+    vergi_kalkani_top = vergi_kalkani_pv = 0.0
+    univ_nbd = 0.0
+    suresi_dolan_top = 0.0
 
-    for yil in range(1, 26):
-        if yil <= 10:
-            satis = ilk_satis_geliri * ((1.0 - bozunum) ** (yil - 1)) * ((1.0 + enflasyon) ** (yil - 1))
-        else:
-            satis_y10 = ilk_satis_geliri * ((1.0 - bozunum) ** 9) * ((1.0 + enflasyon) ** 9)
-            satis = satis_y10 * (1.0 - 0.37) * ((1.0 - bozunum) ** (yil - 10))
+    for idx, yil in enumerate(yillar):
+        matrah, mahsup, dolan, vergi = vergi_det[idx]
+        suresi_dolan_top += dolan
+        vo = A["vo"][idx]
+        net = vo - vergi
+        nakit_vo.append(vo)
+        nakit.append(net)
 
-        tasarruf = ilk_oztuk_tasarruf * ((1.0 - bozunum) ** (yil - 1)) * ((1.0 + enflasyon) ** (yil - 1))
-        opex = opex_y1 * ((1.0 + enflasyon) ** (yil - 1))
+        df_eff = 1.0 / ((1.0 + i_eff) ** yil)
+        df_i = 1.0 / ((1.0 + iskonto) ** yil)
+        gsd += A["gelir"][idx] * df_eff
+        msd += (A["opex"][idx] + A["reinv"][idx] + vergi) * df_eff
+        pv_uretim_i += A["uretim"][idx] * df_i
+        pv_maliyet_i += (A["opex"][idx] + A["reinv"][idx]) * df_i
+        kalkan = max(0.0, vergi_amortsiz[idx] - vergi)
+        vergi_kalkani_top += kalkan
+        vergi_kalkani_pv += kalkan * df_eff
+        univ_nbd += A["univ"][idx] * df_i
 
-        if inv_yenileme_modu == "pvsyst":
-            if yil in (12, 25):
-                opex += (capex_inv_ekipman / 12.0) * ((1.0 + enflasyon) ** (yil - 1))
-        else:
-            if yil == 12:
-                opex += capex_inv_ekipman * ((1.0 + enflasyon) ** (yil - 1))
-
-        if bess_kwh > 0 and yil == 12:
-            opex += (capex_bess * 0.60) * ((1.0 + enflasyon) ** (yil - 1))
-
-        amortis = amort_10[yil - 1] if yil <= 10 else 0.0
-
-        net_kar_vo = satis - opex
-        vo_nakit = satis + tasarruf - opex
-        if vergi_orani == 0:
-            vergi_tabi = max(0.0, net_kar_vo - amortis)
-        else:
-            ham_matrah = vo_nakit - amortis - devreden_zarar
-            if ham_matrah < 0:
-                devreden_zarar = abs(ham_matrah)
-                vergi_tabi = 0.0
-            else:
-                devreden_zarar = 0.0
-                vergi_tabi = ham_matrah
-        vergi = vergi_tabi * vergi_orani
-        net_nakit = vo_nakit - vergi
-
-        # Amortisman olmasaydı ödenecek vergi ile fiili vergi arasındaki fark = Vergi Kalkanı
-        vergi_amortsiz = max(0.0, vo_nakit) * vergi_orani
-        yillik_kalkan = max(0.0, vergi_amortsiz - vergi)
-
-        nakit_akislari_vo.append(vo_nakit)
-        nakit_akislari.append(net_nakit)
-
-        df_t = 1.0 / ((1.0 + iskonto) ** yil)
-        gsd += (satis + tasarruf) * df_t
-        msd += (opex + vergi) * df_t
-        pv_uretim += (uretim_y1 * ((1.0 - bozunum) ** (yil - 1))) * df_t
-        vergi_kalkani_top += yillik_kalkan
-        vergi_kalkani_pv += yillik_kalkan * df_t
-
-        isk_na = net_nakit * df_t
+        isk_na = net * df_eff
         onceki_isk = kum_isk
         kum_isk += isk_na
         if gos_isk is None and kum_isk >= 0:
             gos_isk = (yil - 1) + abs(onceki_isk) / (kum_isk - onceki_isk)
-
         onceki_basit = kum_basit
-        kum_basit += net_nakit
+        kum_basit += net
         if gos_basit is None and kum_basit >= 0:
             gos_basit = (yil - 1) + abs(onceki_basit) / (kum_basit - onceki_basit)
 
-        tablo.append({
-            "Yıl": yil, "Elektrik Satışı": satis, "Öz Kaynak": 0.0,
-            "İşletme Gideri": opex, "Amortisman Payı": amortis,
-            "Vergiye Tabi Gelir": vergi_tabi, "Vergiler": vergi,
-            "Net Kâr": net_kar_vo - vergi, "Öz Tüketim Tasarrufu": tasarruf,
-            "Vergi Öncesi N.A.": vo_nakit,
-            "Yıllık Net Nakit Akışı": net_nakit, "İskontolu Nakit Akışı": isk_na,
-            "Birikmiş İskontolu Kâr": kum_isk, "Birikmiş Basit Nakit": kum_basit,
-            "% İtfa": (kum_isk + capex_toplam) / capex_toplam * 100.0
-        })
+        if detay:
+            tablo.append({
+                "Yıl": yil, "Üretim (kWh)": A["uretim"][idx], "Öz Tüketim (kWh)": A["esolar"][idx],
+                "Şebekeye Satış (kWh)": A["egrid"][idx],
+                "Elektrik Satışı": A["satis"][idx], "Öz Tüketim Tasarrufu": A["tasarruf"][idx],
+                "PPA Geliri": A["ppa"][idx], "Fatura Değeri (Tarife)": A["fatura"][idx],
+                "Üniversite Net Tasarrufu": A["univ"][idx],
+                "Öz Kaynak": 0.0, "İşletme Gideri": A["opex"][idx], "Yenileme Yatırımı": A["reinv"][idx],
+                "Amortisman Payı": amort[idx], "Mahsup Edilen Zarar": mahsup,
+                "Vergiye Tabi Gelir": matrah, "Vergiler": vergi,
+                "Net Kâr": A["satis"][idx] + A["ppa"][idx] - A["opex"][idx] - vergi,
+                "Vergi Öncesi N.A.": vo, "Yıllık Net Nakit Akışı": net, "İskontolu Nakit Akışı": isk_na,
+                "Birikmiş İskontolu Kâr": kum_isk, "Birikmiş Basit Nakit": kum_basit,
+                "% İtfa": (kum_isk + capex_toplam) / capex_toplam * 100.0
+            })
 
     nbd = gsd - msd
-    ngd = nbd * faktor_f_p(iskonto, 25)
-    ap_25 = faktor_a_p(iskonto, 25)
-    edyg = gsd * ap_25
-    edym = msd * ap_25
-    edyk = nbd * ap_25
-    lcoe = msd / pv_uretim if pv_uretim > 0 else 0.0
-    ivo = ivo_hesapla(nakit_akislari)
-    ivo_vo = ivo_hesapla(nakit_akislari_vo)
-    roi = (nbd / capex_toplam) * 100.0 if capex_toplam > 0 else 0.0
-
-    top_opex_25 = sum(row["İşletme Gideri"] for row in tablo[1:])
-    ort_opex_enf = top_opex_25 / 25.0
+    ap_25 = faktor_a_p(i_eff, PROJE_OMRU)
+    lcoe = pv_maliyet_i / pv_uretim_i if pv_uretim_i > 0 else 0.0
 
     return {
-        "oran": oran, "inv_sayisi": inv_sayisi,
+        "is_modeli": is_modeli, "vergi_orani": vergi_orani, "iskonto": iskonto, "iskonto_eff": i_eff,
+        "inv_yenileme_modu": inv_yenileme_modu,
+        "oran": oran, "inv_sayisi": inv["adet"], "inv_dagilim": inv["dagilim"],
+        "inv_toplam_kw": inv["toplam_kw"], "dc_ac": inv["dc_ac"],
         "capex_toplam": capex_toplam, "capex_pv": capex_pv, "capex_bess": capex_bess,
         "capex_sabit": capex_sabit, "capex_modul": capex_modul, "capex_sehpa": capex_sehpa,
         "capex_modul_kurulum": capex_modul_kurulum, "capex_inv_ekipman": capex_inv_ekipman,
         "capex_inv_kurulum": capex_inv_kurulum, "capex_bos_deg": capex_bos_deg,
-        "capex_sebeke": capex_sebeke_baz + capex_sebeke_deg, "capex_arazi_haz": capex_arazi_haz,
+        "capex_sebeke": capex_sebeke_baz + capex_sebeke_deg, "capex_cati_haz": capex_cati_haz,
         "capex_etut": capex_etut, "capex_izleme_olcum": capex_izleme_olcum,
         "capex_sevkiyat_ayar": capex_ayar_sevkiyat_baz + capex_sevkiyat_deg,
         "capex_sigorta_kur": capex_sigorta_kur,
-        "ozgul_capex": capex_toplam / (kwp * 1000.0) if kwp > 0 else 0.0,
-        "opex_y1": opex_y1, "opex_sabit": opex_sabit, "opex_deg": opex_deg,
-        "opex_bess": opex_bess, "ort_opex_enf": ort_opex_enf,
+        "ozgul_capex": capex_toplam / (kwp * 1000.0), "ozgul_capex_pv": capex_pv / (kwp * 1000.0),
+        "opex_y1": opex_y1, "opex_sabit": opex_sabit, "opex_deg": opex_deg, "opex_bess": opex_bess,
+        "ort_opex_enf": float(np.mean(A["opex"])),
+        "toplam_yenileme": float(sum(A["reinv"])),
         "uretim_y1": uretim_y1, "esolar_y1": esolar_y1, "egrid_y1": egrid_y1,
         "oztuketim_orani": (esolar_y1 / uretim_y1 * 100.0) if uretim_y1 > 0 else 0.0,
-        "gsd": gsd, "msd": msd, "nbd": nbd, "ngd": ngd,
-        "edyg": edyg, "edym": edym, "edyk": edyk, "lcoe": lcoe,
-        "ivo": ivo, "ivo_vo": ivo_vo, "roi": roi,
+        "gsd": gsd, "msd": msd, "nbd": nbd, "ngd": nbd * faktor_f_p(i_eff, PROJE_OMRU),
+        "edyg": gsd * ap_25, "edym": msd * ap_25, "edyk": nbd * ap_25, "lcoe": lcoe,
+        "ivo": iko_hesapla(nakit) if iko else None, "ivo_vo": iko_hesapla(nakit_vo) if iko else None,
+        "isaret_degisimi": isaret_degisimi(nakit),
+        "roi": (nbd / capex_toplam) * 100.0 if capex_toplam > 0 else 0.0,
         "gos_isk": gos_isk, "gos_basit": gos_basit,
         "vergi_kalkani_top": vergi_kalkani_top, "vergi_kalkani_pv": vergi_kalkani_pv,
-        "nakit_akislari": nakit_akislari, "nakit_akislari_vo": nakit_akislari_vo,
-        "tablo": pd.DataFrame(tablo)
+        "toplam_vergi": float(sum(v[3] for v in vergi_det)), "suresi_dolan_zarar": suresi_dolan_top,
+        "univ_nbd": univ_nbd, "univ_toplam": float(sum(A["univ"])),
+        "nakit_akislari": nakit, "nakit_akislari_vo": nakit_vo, "yillik": A,
+        "tablo": pd.DataFrame(tablo) if detay else None
     }
 
-def invertor_yenileme_vergi_analizi(
-    inv_p,
-    degerlendirme_yili,
-    eski_yillik_masraf,
-    yeni_yillik_masraf,
-    piyasa_hurda_orani,
-    vergi_orani,
-    i_vo,
-    n_kalan=10
-):
-    """
-    Mevcut (eski) invertör grubunu elde tutma ile yeni (aday) invertörle yenileme kararını
-    hem vergi öncesi hem de vergi sonrası (sermaye kaybı/kazancı ve amortisman kalkanı dahil)
-    Artımlı İVO (ΔİVO) ve EDYM yöntemleriyle hesaplar.
-    """
-    ap_eski_ilk = inv_p / 10.0  # VUK 10 yıl doğrusal amortisman, HD=0
-    birikmis_ap = min(degerlendirme_yili, 10) * ap_eski_ilk
+
+def koalisyon_degerleri(kwp_listesi, panel_listesi, **kw):
+    """Tüm bina alt kümeleri (2^n − 1 koalisyon) için bütünleşik NBD, CAPEX ve kurulu gücü hesaplar.
+    Sabit maliyetler ve invertör seçimi her koalisyon için yeniden kurulduğundan CAPEX toplamsal değildir."""
+    n = len(kwp_listesi)
+    nbd = np.zeros(1 << n)
+    capex = np.zeros(1 << n)
+    kwp = np.zeros(1 << n)
+    for m in range(1, 1 << n):
+        k = sum(kwp_listesi[i] for i in range(n) if m >> i & 1)
+        p = sum(panel_listesi[i] for i in range(n) if m >> i & 1)
+        r = simulasyon_hesapla(k, p, detay=False, iko=False, **kw)
+        nbd[m], capex[m], kwp[m] = r["nbd"], r["capex_toplam"], k
+    return {"n": n, "nbd": nbd, "capex": capex, "kwp": kwp}
+
+
+def shapley_hesapla(bina_adlari, kwp_listesi, panel_listesi, koal=None, **kw):
+    """Bina koalisyonlarının bütünleşik NBD'si v(S) üzerinden tam Shapley değerleri, son-giren marjinal
+    katkılar ve tekil kurulum NBD'leri. Toplam Shapley = v(tüm binalar)."""
+    if koal is None:
+        koal = koalisyon_degerleri(kwp_listesi, panel_listesi, **kw)
+    n = len(bina_adlari)
+    tam = (1 << n) - 1
+    v = koal["nbd"]
+    fakt = [math.factorial(i) for i in range(n + 1)]
+    pop = [bin(m).count("1") for m in range(1 << n)]
+    phi = np.zeros(n)
+    for i in range(n):
+        bit = 1 << i
+        for m in range(1 << n):
+            if m & bit:
+                continue
+            s = pop[m]
+            phi[i] += fakt[s] * fakt[n - s - 1] / fakt[n] * (v[m | bit] - v[m])
+    son_giren = [v[tam] - v[tam ^ (1 << i)] for i in range(n)]
+    tekil = [v[1 << i] for i in range(n)]
+    return {"shapley": list(phi), "son_giren": son_giren, "tekil": tekil, "v_tam": float(v[tam])}
+
+
+def maske_binalar(maske, bina_adlari):
+    return [b for i, b in enumerate(bina_adlari) if maske >> i & 1]
+
+
+def butce_optimizasyonu(koal, butce, amac="nbd", topsis_c=None, kwp_listesi=None, lam=0.7):
+    """0-1 sermaye tayınlaması: CAPEX(S) <= bütçe koşulunda amaç fonksiyonunu en büyükleyen bina kümesi S,
+    2^n − 1 koalisyonun tam taranmasıyla (kesin çözüm) bulunur.
+    amac = "nbd"     -> max NBD(S)
+    amac = "bilesik" -> max λ·NBD(S)/NBD_maks + (1−λ)·Σ_{i∈S} C_i·kWp_i / Σ_tüm C_i·kWp_i (C_i: TOPSIS yakınlık katsayısı)"""
+    n = koal["n"]
+    maskeler = np.arange(1, 1 << n)
+    uygun = maskeler[koal["capex"][1:] <= butce + 1e-6]
+    if len(uygun) == 0:
+        return None
+    if amac == "bilesik" and topsis_c is not None:
+        agirlikli = np.array([topsis_c[i] * kwp_listesi[i] for i in range(n)])
+        toplam_ag = agirlikli.sum()
+        nbd_maks = max(koal["nbd"].max(), 1e-9)
+        skor = np.array([lam * koal["nbd"][m] / nbd_maks
+                         + (1 - lam) * sum(agirlikli[i] for i in range(n) if m >> i & 1) / toplam_ag for m in uygun])
+    else:
+        skor = koal["nbd"][uygun]
+    en_iyi = int(uygun[int(np.argmax(skor))])
+    return {"maske": en_iyi, "nbd": float(koal["nbd"][en_iyi]), "capex": float(koal["capex"][en_iyi]),
+            "kwp": float(koal["kwp"][en_iyi]), "skor": float(np.max(skor)), "uygun_sayisi": int(len(uygun))}
+
+
+def etkin_sinir(koal):
+    """Bütçe–NBD etkin sınırı: CAPEX'e göre sıralanan koalisyonlarda NBD'yi artıran noktalar."""
+    sira = np.argsort(koal["capex"][1:]) + 1
+    x, y, m_list = [], [], []
+    en_iyi = -np.inf
+    for m in sira:
+        if koal["nbd"][m] > en_iyi:
+            en_iyi = koal["nbd"][m]
+            x.append(koal["capex"][m]); y.append(koal["nbd"][m]); m_list.append(int(m))
+    return x, y, m_list
+
+
+# --- RİSK VE DUYARLILIK ---
+_f4 = lambda x: f"{x:.4f} €/kWh"
+_yuzde0 = lambda x: f"%{x * 100:.0f}"
+_yuzde1 = lambda x: f"%{x * 100:.1f}"
+_carpan = lambda x: f"{x:.2f}×"
+_verim = lambda x: f"{x * OZGUL_VERIM:,.0f} kWh/kWp"
+TORNADO_BANTLARI = [
+    # (anahtar, etiket, kötümser değer, iyimser değer, gösterim) — bantlar parametrik varsayımdır
+    ("oztuk_tarifesi", "Öz tüketim birim değeri (±%20)", TARIFE_OZTUK_Y1 * 0.80, TARIFE_OZTUK_Y1 * 1.20, _f4),
+    ("satis_tarifesi", "Şebekeye satış bedeli (±%20)", TARIFE_SATIS_Y1 * 0.80, TARIFE_SATIS_Y1 * 1.20, _f4),
+    ("sure_sonu_dusus", "Alım süresi sonrası düşüş", 0.55, 0.20, _yuzde0),
+    ("capex_carpan", "CAPEX (−%10 / +%15)", 1.15, 0.90, _carpan),
+    ("verim_carpan", "Özgül verim (P90 / P10, σ = %4,5)", 1 - 1.2816 * 0.045, 1 + 1.2816 * 0.045, _verim),
+    ("iskonto", "Sermaye maliyeti, vergi öncesi (±1,5 puan)", 0.090, 0.060, _yuzde1),
+    ("oztuk_artis", "Öz tüketim değeri yıllık artışı", 0.00, 0.04, _yuzde1),
+    ("opex_carpan", "OPEX (±%20)", 1.20, 0.80, _carpan),
+]
+
+
+def tornado_analizi(taban_kw, ppa_dahil=False):
+    """Tek yönlü duyarlılık: her parametre kötümser (alt) ve iyimser (üst) bant değerine çekilirken diğerleri bazda tutulur."""
+    bantlar = list(TORNADO_BANTLARI)
+    if ppa_dahil:
+        p0 = taban_kw.get("ppa_fiyati", PPA_VARSAYILAN)
+        bantlar.append(("ppa_fiyati", "İkili anlaşma (PPA) fiyatı (±%15)", p0 * 0.85, p0 * 1.15, _f4))
+    taban = simulasyon_hesapla(**{**taban_kw, "detay": False})
+    satirlar = []
+    for anahtar, etiket, alt, ust, bicim in bantlar:
+        r_alt = simulasyon_hesapla(**{**taban_kw, anahtar: alt, "detay": False})
+        r_ust = simulasyon_hesapla(**{**taban_kw, anahtar: ust, "detay": False})
+        satirlar.append({
+            "anahtar": anahtar, "Parametre": etiket,
+            "Kötümser değer": bicim(alt), "İyimser değer": bicim(ust),
+            "NBD kötümser": r_alt["nbd"], "NBD iyimser": r_ust["nbd"],
+            "İKO kötümser": r_alt["ivo"], "İKO iyimser": r_ust["ivo"],
+            "NBD salınımı": abs(r_ust["nbd"] - r_alt["nbd"]),
+        })
+    satirlar.sort(key=lambda s: s["NBD salınımı"], reverse=True)
+    return {"taban_nbd": taban["nbd"], "taban_iko": taban["ivo"], "satirlar": satirlar}
+
+
+def vektorel_iko(nakit):
+    """N × T nakit akışı matrisi için satır bazında İKO (ikiye bölme, vektörel). İskontosuz toplamı <= 0 olan satırlar NaN."""
+    N, T = nakit.shape
+    t = np.arange(T)
+    lo = np.full(N, -0.95)
+    hi = np.full(N, 5.0)
+    for _ in range(80):
+        mid = (lo + hi) / 2.0
+        npv = (nakit / (1.0 + mid)[:, None] ** t).sum(axis=1)
+        poz = npv > 0
+        lo = np.where(poz, mid, lo)
+        hi = np.where(poz, hi, mid)
+    sonuc = (lo + hi) / 2.0
+    sonuc[nakit.sum(axis=1) <= 0] = np.nan
+    return sonuc
+
+
+MC_VARSAYILAN = {"capex_min": 0.90, "capex_max": 1.15, "sigma_verim": 0.045, "sigma_tarife": 0.15,
+                 "sigma_artis": 0.015, "rho": 0.70, "sigma_opex": 0.10, "dusus_min": 0.20, "dusus_max": 0.55}
+
+
+def monte_carlo(taban_kw, n=5000, seed=42, **dagilim):
+    """Korelasyonlu Monte Carlo. Belirsiz girdiler:
+    CAPEX çarpanı ~ PERT(min, 1, max); özgül verim ~ N(1, σ_verim); OPEX ~ N(1, σ_opex);
+    alım süresi sonrası düşüş ~ Üçgen(min, 0,37, max);
+    [öz tüketim seviyesi, satış seviyesi] ve [öz tüketim artışı, satış artışı] ikilileri, ρ korelasyonlu
+    çok değişkenli normalden Cholesky ayrıştırmasıyla çekilir. İskonto oranı ve PPA (sözleşme) sabit tutulur."""
+    d = {**MC_VARSAYILAN, **dagilim}
+    rng = np.random.default_rng(seed)
+    a, b = d["capex_min"], d["capex_max"]
+    alfa = 1.0 + 4.0 * (1.0 - a) / (b - a)
+    beta = 1.0 + 4.0 * (b - 1.0) / (b - a)
+    capex = a + rng.beta(alfa, beta, n) * (b - a)
+    verim = np.clip(rng.normal(1.0, d["sigma_verim"], n), 0.70, 1.30)
+    opex = np.clip(rng.normal(1.0, d["sigma_opex"], n), 0.50, 1.60)
+    dusus = rng.triangular(d["dusus_min"], SURE_SONU_DUSUS, d["dusus_max"], n)
+    rho = d["rho"]
+    kor = np.array([[1.0, rho, 0.0, 0.0], [rho, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, rho], [0.0, 0.0, rho, 1.0]])
+    L = np.linalg.cholesky(kor)
+    Z = rng.standard_normal((n, 4)) @ L.T
+    oz_sev = np.clip(1.0 + d["sigma_tarife"] * Z[:, 0], 0.30, 2.50)
+    sat_sev = np.clip(1.0 + d["sigma_tarife"] * Z[:, 1], 0.30, 2.50)
+    oz_art = ENFLASYON + d["sigma_artis"] * Z[:, 2]
+    sat_art = ENFLASYON + d["sigma_artis"] * Z[:, 3]
+
+    oz0 = taban_kw.get("oztuk_tarifesi", TARIFE_OZTUK_Y1)
+    sat0 = taban_kw.get("satis_tarifesi", TARIFE_SATIS_Y1)
+    nbd = np.empty(n)
+    gos = np.full(n, np.nan)
+    nakit = np.empty((n, PROJE_OMRU + 1))
+    for j in range(n):
+        r = simulasyon_hesapla(**{**taban_kw, "capex_carpan": capex[j], "verim_carpan": verim[j], "opex_carpan": opex[j],
+                                  "sure_sonu_dusus": dusus[j], "oztuk_tarifesi": oz0 * oz_sev[j],
+                                  "satis_tarifesi": sat0 * sat_sev[j], "oztuk_artis": oz_art[j], "satis_artis": sat_art[j],
+                                  "detay": False, "iko": False})
+        nbd[j] = r["nbd"]
+        nakit[j] = r["nakit_akislari"]
+        if r["gos_isk"] is not None:
+            gos[j] = r["gos_isk"]
+    iko = vektorel_iko(nakit)
+    girdiler = pd.DataFrame({"CAPEX çarpanı": capex, "Özgül verim çarpanı": verim, "OPEX çarpanı": opex,
+                             "Alım süresi sonrası düşüş": dusus, "Öz tüketim değeri seviyesi": oz_sev,
+                             "Satış bedeli seviyesi": sat_sev, "Öz tüketim değeri artışı": oz_art,
+                             "Satış bedeli artışı": sat_art})
+    spearman = girdiler.rank().corrwith(pd.Series(nbd).rank(), method="pearson")
+    return {"nbd": nbd, "iko": iko, "gos": gos, "spearman": spearman.sort_values(key=np.abs, ascending=False),
+            "gercek_rho": float(np.corrcoef(oz_sev, sat_sev)[0, 1]), "n": n, "seed": seed, "dagilim": d}
+
+
+def mc_ozet(mc):
+    nbd, iko, gos = mc["nbd"], mc["iko"], mc["gos"]
+    yuzde = lambda x, q: float(np.nanpercentile(x, q)) if np.isfinite(x).any() else float("nan")
+    gos_dolu = np.where(np.isnan(gos), 99.0, gos)  # 25 yılda geri dönmeyen çekilişler: "> 25 yıl" olarak gösterilir
+    return {
+        "p_zarar": float(np.mean(nbd < 0)), "nbd_ort": float(np.mean(nbd)), "nbd_std": float(np.std(nbd)),
+        "nbd_p10": yuzde(nbd, 10), "nbd_p50": yuzde(nbd, 50), "nbd_p90": yuzde(nbd, 90),
+        "iko_p10": yuzde(np.where(np.isnan(iko), -1.0, iko), 10), "iko_p50": yuzde(np.where(np.isnan(iko), -1.0, iko), 50),
+        "iko_p90": yuzde(np.where(np.isnan(iko), -1.0, iko), 90),
+        "gos_p10": float(np.percentile(gos_dolu, 10)), "gos_p50": float(np.percentile(gos_dolu, 50)),
+        "gos_p90": float(np.percentile(gos_dolu, 90)), "p_gos_25": float(np.mean(np.isnan(gos))),
+    }
+
+
+# --- ÇOK KRİTERLİ KARAR VERME (AHP + TOPSIS) ---
+KRITERLER = ["Ekonomik katkı (Shapley €/kWp)", "Çatı/statik uygunluk ve kalan ömür",
+             "Bakım erişimi ve iş güvenliği", "Gölgelenme / yüzey kalitesi"]
+AHP_KARSILASTIRMA = np.array([
+    [1.0, 2.0, 3.0, 3.0],
+    [1 / 2, 1.0, 2.0, 2.0],
+    [1 / 3, 1 / 2, 1.0, 1.0],
+    [1 / 3, 1 / 2, 1.0, 1.0],
+])
+# Başlangıç nitel skorları (1 = zayıf, 5 = çok iyi): çatı notlarına dayalı ön değerlendirmedir,
+# uzman değerlendirmesiyle (Yapı İşleri, iş güvenliği birimi) güncellenmelidir.
+NITEL_BASLANGIC = {
+    "Mühendislik Fakültesi": (4, 3, 4), "Kütüphane": (4, 3, 3), "Rektörlük": (3, 2, 3),
+    "Garaj": (5, 5, 5), "YÜTAM": (5, 4, 5), "Sağlık Bilimleri Fakültesi": (3, 3, 3),
+    "Konukevi": (3, 4, 3), "Yemekhane": (3, 3, 3), "Yaşam Merkezi": (3, 3, 3),
+    "İktisadi ve İdari Bilimler Fakültesi": (3, 2, 3), "Fen ve Spor Bilimleri Fakültesi": (3, 3, 4),
+}
+
+
+def ahp_agirliklari(A):
+    """Temel özvektör yöntemiyle AHP ağırlıkları ve tutarlılık oranı (CR = CI / RI)."""
+    deger, vektor = np.linalg.eig(A)
+    k = int(np.argmax(deger.real))
+    w = np.abs(vektor[:, k].real)
+    w = w / w.sum()
+    n = A.shape[0]
+    lam = float(deger.real[k])
+    ci = (lam - n) / (n - 1)
+    ri = {1: 0.0, 2: 0.0, 3: 0.58, 4: 0.90, 5: 1.12, 6: 1.24, 7: 1.32}[n]
+    return w, (ci / ri if ri > 0 else 0.0), lam
+
+
+def topsis(X, w, fayda=None):
+    """TOPSIS: vektör normalizasyonu, ağırlıklandırma, ideal ve negatif ideal çözüme uzaklık, yakınlık katsayısı C_i."""
+    X = np.asarray(X, dtype=float)
+    w = np.asarray(w, dtype=float) / np.sum(w)
+    fayda = np.ones(X.shape[1], dtype=bool) if fayda is None else np.asarray(fayda)
+    norm = np.sqrt((X ** 2).sum(axis=0))
+    norm[norm == 0] = 1.0
+    V = X / norm * w
+    ideal = np.where(fayda, V.max(axis=0), V.min(axis=0))
+    negatif = np.where(fayda, V.min(axis=0), V.max(axis=0))
+    d_pos = np.sqrt(((V - ideal) ** 2).sum(axis=1))
+    d_neg = np.sqrt(((V - negatif) ** 2).sum(axis=1))
+    return d_neg / np.where(d_pos + d_neg == 0, 1.0, d_pos + d_neg)
+
+
+AHP_W, AHP_CR, AHP_LAMBDA = ahp_agirliklari(AHP_KARSILASTIRMA)
+
+
+# --- SOSYAL NBD ---
+def sosyal_nbd(res, karbon, karbon_fiyati, karbon_artis=ENFLASYON, yekg_fiyati=0.0, iskonto=None):
+    """Finansal NBD'ye, önlenen emisyonların gölge karbon fiyatıyla değerini ve YEK-G / yeşil sertifika değerini ekler.
+    Gömülü karbon (LCE) t = 0'da gölge fiyatla maliyet olarak düşülür. Finansal NBD değişmez."""
+    r = res["iskonto_eff"] if iskonto is None else iskonto
+    karbon_bd = sum(q * karbon_fiyati * (1.0 + karbon_artis) ** (t - 1) / (1.0 + r) ** t
+                    for t, q in enumerate(karbon["yillik_onlenen"], start=1))
+    lce_maliyeti = karbon["toplam_lce"] * karbon_fiyati
+    yekg_bd = sum(u / 1000.0 * yekg_fiyati * (1.0 + ENFLASYON) ** (t - 1) / (1.0 + r) ** t
+                  for t, u in enumerate(res["yillik"]["uretim"], start=1))
+    return {"finansal": res["nbd"], "karbon_bd": karbon_bd, "lce_maliyeti": lce_maliyeti, "yekg_bd": yekg_bd,
+            "sosyal": res["nbd"] + karbon_bd - lce_maliyeti + yekg_bd}
+
+
+def nbd_esigi(parametre, alt, ust, taban_kw):
+    """NBD(parametre) = 0 eşiğini ikiye bölme ile bulur. Aralıkta işaret değişmezse (None, NBD_alt, NBD_ust)."""
+    def g(x):
+        return simulasyon_hesapla(**{**taban_kw, parametre: x, "detay": False})["nbd"]
+    g_alt, g_ust = g(alt), g(ust)
+    if g_alt * g_ust > 0:
+        return None, g_alt, g_ust
+    lo, hi = alt, ust
+    for _ in range(60):
+        mid = (lo + hi) / 2.0
+        if (g(mid) > 0) == (g_alt > 0):
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2.0, g_alt, g_ust
+
+
+def basabas_analizi(res):
+    """Vergi öncesi (SM = i) eşdeğer yıllık bazda başabaş analizi. Tüm büyüklükler iskontolu tutarların
+    A/P faktörüyle yıllıklaştırılmış eşdeğerleridir; böylece pay ve payda aynı tabandadır."""
+    i = res["iskonto"]
+    A = res["yillik"]
+    ap = faktor_a_p(i, PROJE_OMRU)
+    df = [1.0 / ((1.0 + i) ** t) for t in range(1, PROJE_OMRU + 1)]
+    q_eq = sum(q * d for q, d in zip(A["uretim"], df)) * ap
+    edyg = sum(g * d for g, d in zip(A["gelir"], df)) * ap
+    edym = (res["capex_toplam"] + sum((o + r) * d for o, r, d in zip(A["opex"], A["reinv"], df))) * ap
+    p = edyg / q_eq if q_eq > 0 else 0.0
+    d_degisken = 0.0  # kurulu tesiste maliyetler üretim miktarından bağımsızdır
+    s_sabit = edym
+    q_bbn = s_sabit / (p - d_degisken) if p > d_degisken else float("inf")
+    return {"q_eq": q_eq, "edyg": edyg, "edym": edym, "p": p, "d": d_degisken, "S": s_sabit,
+            "q_bbn": q_bbn, "r_bbn": q_bbn * p,
+            "emniyet_marji": (q_eq - q_bbn) / q_eq * 100.0 if q_eq > 0 else 0.0}
+
+
+def invertor_yenileme_vergi_analizi(inv_p, degerlendirme_yili, eski_yillik_masraf, yeni_yillik_masraf,
+                                    piyasa_hurda_orani, vergi_orani, i_vo, n_analiz=12):
+    """Mevcut invertör grubunu elde tutma ile aday invertörle yenileme kararını vergi öncesi ve vergi sonrası
+    (sermaye kaybı/kazancı ve amortisman kalkanı dahil) Artımlı İKO ve EDYM ile karşılaştırır.
+    Aday invertörün EDYM'si ve analiz ufku aynı ekonomik ömür (n_analiz) ile hesaplanır."""
+    ap_eski_ilk = inv_p / VUK_OMUR
+    birikmis_ap = min(degerlendirme_yili, VUK_OMUR) * ap_eski_ilk
     dd_eski = max(0.0, inv_p - birikmis_ap)
-    kalan_vuk_yil = max(0, 10 - degerlendirme_yili)
-
+    kalan_vuk_yil = max(0, VUK_OMUR - degerlendirme_yili)
     piyasa_eski_t0 = inv_p * piyasa_hurda_orani
-    ap_yeni = inv_p / 10.0
+    ap_yeni = inv_p / VUK_OMUR
 
-    # --- VERGİ ÖNCESİ ---
-    cf_a_vo = [-piyasa_eski_t0] + [-eski_yillik_masraf] * n_kalan
-    cf_b_vo = [-inv_p] + [-yeni_yillik_masraf] * n_kalan
+    cf_a_vo = [-piyasa_eski_t0] + [-eski_yillik_masraf] * n_analiz
+    cf_b_vo = [-inv_p] + [-yeni_yillik_masraf] * n_analiz
     fark_vo = [b - a for a, b in zip(cf_a_vo, cf_b_vo)]
-    delta_ivo_vo = ivo_hesapla(fark_vo)
+    delta_ivo_vo = iko_hesapla(fark_vo)
+    edym_a_vo = piyasa_eski_t0 * faktor_a_p(i_vo, n_analiz) + eski_yillik_masraf
+    edym_b_vo = inv_p * faktor_a_p(i_vo, n_analiz) + yeni_yillik_masraf
 
-    edym_a_vo = piyasa_eski_t0 * faktor_a_p(i_vo, n_kalan) + eski_yillik_masraf
-    edym_b_vo = inv_p * faktor_a_p(i_vo, n_kalan) + yeni_yillik_masraf
-
-    # --- VERGİ SONRASI ---
     i_vs = i_vo * (1.0 - vergi_orani)
-
-    # 1. Aşama: Tek seferlik sermaye kaybı / kazancı vergi etkisi
-    sermaye_farki = dd_eski - piyasa_eski_t0  # (+) Sermaye Kaybı -> Vergi kazancı; (-) Sermaye Kazancı -> Vergi yükü
+    sermaye_farki = dd_eski - piyasa_eski_t0
     vergi_etkisi_t0 = sermaye_farki * vergi_orani
-    vsd_eski_t0 = piyasa_eski_t0 + vergi_etkisi_t0  # Eski ekipmanı satmamanın vergi sonrası fırsat maliyeti
+    vsd_eski_t0 = piyasa_eski_t0 + vergi_etkisi_t0
 
-    # 2. Aşama: Yıllık işletme gideri + amortisman vergi avantajı
     cf_a_vs = [-vsd_eski_t0]
-    for t in range(1, n_kalan + 1):
+    for t in range(1, n_analiz + 1):
         ap_t = ap_eski_ilk if t <= kalan_vuk_yil else 0.0
-        vergi_av = (eski_yillik_masraf + ap_t) * vergi_orani
-        cf_a_vs.append(-(eski_yillik_masraf - vergi_av))
-
+        cf_a_vs.append(-(eski_yillik_masraf - (eski_yillik_masraf + ap_t) * vergi_orani))
     cf_b_vs = [-inv_p]
-    for t in range(1, n_kalan + 1):
-        ap_t = ap_yeni if t <= 10 else 0.0
-        vergi_av = (yeni_yillik_masraf + ap_t) * vergi_orani
-        cf_b_vs.append(-(yeni_yillik_masraf - vergi_av))
-
+    for t in range(1, n_analiz + 1):
+        ap_t = ap_yeni if t <= VUK_OMUR else 0.0
+        cf_b_vs.append(-(yeni_yillik_masraf - (yeni_yillik_masraf + ap_t) * vergi_orani))
     fark_vs = [b - a for a, b in zip(cf_a_vs, cf_b_vs)]
-    delta_ivo_vs = ivo_hesapla(fark_vs)
-
+    delta_ivo_vs = iko_hesapla(fark_vs)
     msd_a_vs = sum(-c / ((1.0 + i_vs) ** t) for t, c in enumerate(cf_a_vs))
     msd_b_vs = sum(-c / ((1.0 + i_vs) ** t) for t, c in enumerate(cf_b_vs))
-    edym_a_vs = msd_a_vs * faktor_a_p(i_vs, n_kalan)
-    edym_b_vs = msd_b_vs * faktor_a_p(i_vs, n_kalan)
 
     return {
         "dd_eski": dd_eski, "piyasa_eski_t0": piyasa_eski_t0, "kalan_vuk_yil": kalan_vuk_yil,
         "sermaye_farki": sermaye_farki, "vergi_etkisi_t0": vergi_etkisi_t0, "vsd_eski_t0": vsd_eski_t0,
         "i_vs": i_vs, "delta_ivo_vo": delta_ivo_vo, "delta_ivo_vs": delta_ivo_vs,
         "edym_a_vo": edym_a_vo, "edym_b_vo": edym_b_vo,
-        "edym_a_vs": edym_a_vs, "edym_b_vs": edym_b_vs,
-        "cf_a_vo": cf_a_vo, "cf_b_vo": cf_b_vo, "fark_vo": fark_vo,
-        "cf_a_vs": cf_a_vs, "cf_b_vs": cf_b_vs, "fark_vs": fark_vs,
-        "ap_eski_ilk": ap_eski_ilk, "ap_yeni": ap_yeni
+        "edym_a_vs": msd_a_vs * faktor_a_p(i_vs, n_analiz), "edym_b_vs": msd_b_vs * faktor_a_p(i_vs, n_analiz),
     }
 
+
+def karbon_bilancosu(res, bess_kwh):
+    """PVsyst VC2 LCE kalemlerinin kapasiteye ölçeklenmesi ve bozunumlu önlenen emisyon (tCO2)."""
+    oran = res["oran"]
+    modul_lce = LCE_MODUL_FULL_T * oran
+    sehpa_kg = SEHPA_KG_FULL * oran
+    sehpa_lce = LCE_SEHPA_FULL_T * oran
+    inv_lce = res["inv_toplam_kw"] * INV_LCE_KG_PER_KW / 1000.0
+    bess_lce = bess_kwh * 0.085
+    toplam_lce = modul_lce + sehpa_lce + inv_lce + bess_lce
+    yillik = [q * SEBEKE_EMISYON / 1000.0 for q in res["yillik"]["uretim"]]
+    brut = float(sum(yillik))
+    return {"modul_lce": modul_lce, "sehpa_kg": sehpa_kg, "sehpa_lce": sehpa_lce, "inv_lce": inv_lce,
+            "bess_lce": bess_lce, "toplam_lce": toplam_lce, "yillik_onlenen": yillik,
+            "brut_onlenen": brut, "net_onlenen": brut - toplam_lce,
+            "cpbt": toplam_lce / yillik[0] if yillik[0] > 0 else 0.0}
+
+
 # ==============================================================================
-# SOL PANEL (KDS KONTROL PANELİ)
+# ARAYÜZ
 # ==============================================================================
-st.sidebar.header("KDS Kontrol Paneli")
+UYGUN_KWP = [tum_binalar[b]["kwp"] for b in UYGUN_BINALAR]
+UYGUN_PANEL = [tum_binalar[b]["panel"] for b in UYGUN_BINALAR]
+
+
+@st.cache_data(show_spinner="Bina koalisyonları hesaplanıyor (2.047 alt küme)...")
+def koalisyon_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati):
+    return koalisyon_degerleri(UYGUN_KWP, UYGUN_PANEL, iskonto=iskonto, vergi_orani=vergi_orani,
+                               amortisman_yontemi=amortisman_yontemi, is_modeli=is_modeli,
+                               inv_yenileme_modu=inv_yenileme_modu, ppa_fiyati=ppa_fiyati, bess_kwh=0.0)
+
+
+@st.cache_data(show_spinner=False)
+def shapley_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati):
+    koal = koalisyon_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati)
+    return shapley_hesapla(UYGUN_BINALAR, UYGUN_KWP, UYGUN_PANEL, koal=koal)
+
+
+@st.cache_data(show_spinner="Monte Carlo simülasyonu çalışıyor...")
+def mc_onbellek(taban_kw_ogeler, n, seed, dagilim_ogeler):
+    return monte_carlo(dict(taban_kw_ogeler), n=n, seed=seed, **dict(dagilim_ogeler))
+
+
+@st.cache_data(show_spinner=False)
+def tornado_onbellek(taban_kw_ogeler, ppa_dahil):
+    return tornado_analizi(dict(taban_kw_ogeler), ppa_dahil=ppa_dahil)
+
+
+@st.cache_data(show_spinner=False)
+def esikler_onbellek(taban_kw_ogeler):
+    taban_kw = dict(taban_kw_ogeler)
+    return {
+        "capex": nbd_esigi("capex_carpan", 0.05, 20.0, taban_kw),
+        "satis": nbd_esigi("satis_tarifesi", 0.0, 1.0, taban_kw),
+        "verim": nbd_esigi("verim_carpan", 0.02, 3.0, taban_kw),
+        "oztuk": nbd_esigi("oztuk_tarifesi", 0.0, 1.0, taban_kw),
+        "ppa": nbd_esigi("ppa_fiyati", 0.0, 1.0, taban_kw) if taban_kw.get("is_modeli") == "esco" else (None, 0.0, 0.0),
+    }
+
+
+def fmt_iko(x):
+    return f"%{x * 100:.2f}" if x is not None else "< %0"
+
+
+def fmt_gos(x, basamak=1):
+    return f"{x:.{basamak}f} yıl" if x is not None else "> 25 yıl"
+
+
+def tablo_html(df):
+    return df.to_html(index=False, escape=False, classes="table table-striped table-dark")
+
+
+def para(x, ondalik=0):
+    """Tutarı € olarak; TL gösterimi açıksa yanında TL karşılığıyla biçimlendirir (hesaplamalar € bazındadır)."""
+    metin = f"{x:,.{ondalik}f} €"
+    if PARA_TL:
+        tl = x * EUR_TL
+        metin += f" (≈ {tl / 1e6:,.2f} M TL)" if abs(tl) >= 1e6 else f" (≈ {tl:,.0f} TL)"
+    return metin
+
+
+def excel_dosyasi(sayfalar):
+    """{sayfa adı: DataFrame} sözlüğünden .xlsx baytları; openpyxl yoksa None."""
+    try:
+        import openpyxl  # noqa: F401
+    except ImportError:
+        return None
+    tampon = io.BytesIO()
+    with pd.ExcelWriter(tampon, engine="openpyxl") as yazici:
+        for ad, df in sayfalar.items():
+            df.to_excel(yazici, sheet_name=ad[:31], index=False)
+    return tampon.getvalue()
+
+
+def csv_baytlari(df):
+    return df.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+
+
+if "secili_binalar" not in st.session_state:
+    st.session_state.secili_binalar = list(VARSAYILAN_BINALAR)
+
+
+def sifirla():
+    st.session_state.secili_binalar = []
+
+
+def tam_kampus_sec():
+    st.session_state.secili_binalar = list(VARSAYILAN_BINALAR)
+
+
+# ==============================================================================
+# SOL PANEL
+# ==============================================================================
+st.sidebar.header("Karar Destek Kontrol Paneli")
 
 gorunum = st.sidebar.radio(
     "Görüntülenecek Sayfa:",
     (
-        "Ana KDS Simülatörü",
+        "Ana Karar Destek Ekranı",
         "Mühendislik Ekonomisi",
+        "Risk ve Duyarlılık Analizi",
+        "Bütçe Kısıtlı Aşamalandırma",
+        "Model Doğrulama (PVsyst VC2 Mutabakatı)",
         "PVsyst: Sistem Özeti",
         "PVsyst: Finansal Rapor",
         "PVsyst: Karbon Bilançosu"
@@ -451,71 +1048,122 @@ secilen_binalar = st.sidebar.multiselect(
     options=list(tum_binalar.keys()),
     key="secili_binalar"
 )
-
 col_btn1, col_btn2 = st.sidebar.columns(2)
-col_btn1.button("Tam Kampüs", on_click=tam_kampus_sec, type="primary", use_container_width=True)
-col_btn2.button("Sıfırla", on_click=sifirla, use_container_width=True)
+col_btn1.button("Tam Kampüs", on_click=tam_kampus_sec, type="primary", **GENIS)
+col_btn2.button("Sıfırla", on_click=sifirla, **GENIS)
 
 st.sidebar.markdown("---")
-st.sidebar.subheader("Ekonomik & Vergi Parametreleri")
+st.sidebar.subheader("İş Modeli ve Ekonomik Parametreler")
+
+is_modeli_secim = st.sidebar.radio(
+    "Yatırım ve İşletme Modeli:",
+    list(IS_MODELI_ADLARI.values()),
+    help=("Kamu: ETÜ öz kaynağı, kurumlar vergisi yok (PVsyst VC2 baz). "
+          "Ticari: öz tüketim tasarrufu gider azaltımı yoluyla vergi matrahını artırır. "
+          "ESCO/YİD: yatırımcı santrali kurar, öz tüketilen enerjiyi ikili anlaşma fiyatıyla üniversiteye satar.")
+)
+is_modeli = [k for k, v in IS_MODELI_ADLARI.items() if v == is_modeli_secim][0]
 
 iskonto_yuzde = st.sidebar.slider(
-    "Sermaye Maliyeti / İskonto Oranı (%)",
+    "Sermaye Maliyeti / İskonto Oranı, vergi öncesi (%)",
     min_value=3.0, max_value=15.0, value=7.5, step=0.5,
-    help="Türkiye EUR Eurobond getirisi ve proje risk primi baz alınarak %7,50 varsayılan belirlenmiştir."
+    help="EUR cinsinden nominal oran. Varsayılan %7,50 (PVsyst VC2)."
 )
 iskonto_orani = iskonto_yuzde / 100.0
 
-vergi_yuzde = st.sidebar.slider(
-    "Kurumlar Vergisi Oranı (%)",
-    min_value=0, max_value=40, value=0, step=5,
-    help="%0: Kamu / ETÜ bütçesi (vergi muafiyeti, PVsyst VC2 baz senaryo). %25: Türkiye KVK Md. 32 standart kurumlar vergisi oranı (YİD / ESCO / İktisadi İşletme senaryosu)."
-)
-vergi_orani = vergi_yuzde / 100.0
-if vergi_yuzde == 0:
-    st.sidebar.caption("🏛️ Aktif Model: Kamu / ETÜ (%0 Vergi — PVsyst VC2 Baz)")
+if is_modeli == "kamu":
+    vergi_yuzde = 0
+    st.sidebar.caption("Kamu modelinde kurumlar vergisi uygulanmaz; sermaye maliyeti = %{:.2f}.".format(iskonto_yuzde))
 else:
-    st.sidebar.caption(f"🏢 Aktif Model: Ticari / YİD (%{vergi_yuzde} Kurumlar Vergisi)")
+    vergi_yuzde = st.sidebar.slider(
+        "Kurumlar Vergisi Oranı (%)", min_value=5, max_value=40, value=25, step=5,
+        help="Varsayılan %25 (KVK Md. 32 genel oran)."
+    )
+vergi_orani = vergi_yuzde / 100.0
+iskonto_eff = iskonto_orani * (1.0 - vergi_orani)
+if vergi_orani > 0:
+    st.sidebar.caption(
+        f"Vergi sonrası sermaye maliyeti: SM_VS = i × (1 − t) = %{iskonto_yuzde:.2f} × (1 − {vergi_orani:.2f}) "
+        f"= **%{iskonto_eff * 100:.3f}**. Vergi sonrası NBD ve geri ödeme bu oranla iskontolanır; "
+        f"vergi sonrası İKO bu orana göre değerlendirilir."
+    )
+
+ppa_fiyati = st.sidebar.slider(
+    "ESCO / YİD İkili Anlaşma (PPA) Fiyatı (€/kWh)",
+    min_value=0.050, max_value=0.120, value=PPA_VARSAYILAN, step=0.005, format="%.3f",
+    help="ESCO modelinde ve İş Modelleri karşılaştırmasında kullanılır; yıllık enflasyon kadar artar. "
+         "Perakende birim maliyet (0,120 €/kWh) ile fark üniversitenin net tasarrufudur."
+)
 
 amort_secim = st.sidebar.selectbox(
-    "Amortisman Yöntemi (10 Yıl VUK):",
-    ("Doğrusal (DA)", "Karma (ÇABA → DA)", "YTAA"),
-    help="Vergi sonrası analizlerde matrahtan düşülecek 10 yıllık amortisman yöntemini belirler."
+    "Amortisman Yöntemi (10 yıl):",
+    ("Doğrusal (DA)", "Karma (Azalan Bakiyeler → DA)", "YTAA"),
+    help="Vergili modellerde matrahtan düşülen amortisman yöntemi. Kamu modelinde nakit akışını etkilemez."
 )
-amort_kod = "Doğrusal (DA)" if "Doğrusal" in amort_secim else ("YTAA" if amort_secim == "YTAA" else "Karma")
+amort_kod = "Doğrusal (DA)" if amort_secim.startswith("Doğrusal") else ("YTAA" if amort_secim == "YTAA" else "Karma")
 
 inv_mod_secim = st.sidebar.radio(
-    "12. Yıl İnvertör Yenileme Modeli:",
+    "İnvertör Yenileme Modeli:",
     (
-        "PVsyst VC2 Baz Modu (Yıllık Karşılık)",
-        "Gerçekçi Yenileme (12. Yıl Toplu 88.000 €)"
+        "Gerçekçi yenileme (12. yıl ekipman + kurulum) — baz",
+        "PVsyst VC2 mutabakat modu"
     ),
-    help="PVsyst VC2 raporuyla birebir eşleşme için ilk seçenek; 12. yılda toplu nakit çıkışı için ikinci seçenek kullanılır."
+    help="Baz senaryo: 12. yılda invertör ekipman ve kurulum bedeli yeniden yatırım olarak harcanır (vergili modellerde "
+         "aktifleştirilip 10 yıl amorti edilir); 25. yılda yenileme yapılmaz. Mutabakat modu, PVsyst VC2 raporundaki "
+         "girdiyi (12. ve 25. yılda ekipman/12 tutarında işletme gideri) birebir uygular."
 )
-inv_mod_kod = "pvsyst" if "PVsyst" in inv_mod_secim else "gercek"
+inv_mod_kod = "gercek" if inv_mod_secim.startswith("Gerçekçi") else "pvsyst"
 
 st.sidebar.markdown("**Batarya Depolama (BESS)**")
 bess_kapasite = st.sidebar.slider(
-    "BESS Kapasitesi (kWh)",
-    min_value=0, max_value=3000, value=0, step=250,
-    help="0 kWh bırakıldığında bataryasız PVsyst VC2 baz raporu ile birebir aynı sonucu verir."
+    "BESS Kapasitesi (kWh)", min_value=0, max_value=3000, value=0, step=250,
+    help="0 kWh: bataryasız PVsyst VC2 yapılandırması."
 )
 bess_birim_cost = st.sidebar.slider(
-    "BESS Birim Maliyeti (€/kWh)",
-    min_value=100, max_value=450, value=250, step=10,
+    "BESS Birim Maliyeti (€/kWh)", min_value=100, max_value=450, value=250, step=10,
     disabled=(bess_kapasite == 0),
-    help="Endüstriyel LFP batarya sistemleri için tipik tahmini piyasa ortalaması ~250 €/kWh civarındadır."
+    help="Endüstriyel LFP sistemleri için parametrik varsayım."
 )
 if bess_kapasite == 0:
-    st.sidebar.caption("💡 Birim maliyeti değiştirmek için önce BESS kapasitesi seçin.")
+    st.sidebar.caption("Birim maliyeti değiştirmek için önce BESS kapasitesi seçin.")
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("Gösterim")
+para_secim = st.sidebar.radio("Para birimi gösterimi:", ("€", "€ ve TL karşılığı"), horizontal=True)
+PARA_TL = para_secim != "€"
+EUR_TL = st.sidebar.slider(
+    "EUR/TL kuru", min_value=30.0, max_value=90.0, value=55.8, step=0.1, disabled=not PARA_TL,
+    help="Yalnızca gösterim içindir; tüm hesaplamalar € bazındadır. Güncel TCMB kuru ile güncelleyin."
+)
+
+with st.sidebar.expander("Risk analizi ayarları (Monte Carlo)"):
+    mc_n = st.slider("Çekiliş sayısı (N)", 1000, 10000, 5000, 1000)
+    mc_seed = int(st.number_input("Rastgele sayı tohumu (seed)", min_value=0, max_value=99999, value=42, step=1))
+    mc_capex_min = st.slider("CAPEX alt sınırı (PERT, baz = 1,00)", 0.70, 1.00, 0.90, 0.01)
+    mc_capex_max = st.slider("CAPEX üst sınırı (PERT, baz = 1,00)", 1.00, 1.50, 1.15, 0.01)
+    mc_sigma_verim = st.slider("Özgül verim standart sapması (%)", 1.0, 10.0, 4.5, 0.5) / 100.0
+    mc_sigma_tarife = st.slider("Tarife seviyesi standart sapması (%)", 0.0, 40.0, 15.0, 1.0) / 100.0
+    mc_sigma_artis = st.slider("Tarife yıllık artış standart sapması (puan)", 0.0, 4.0, 1.5, 0.1) / 100.0
+    mc_rho = st.slider("Öz tüketim ve satış tarifeleri arası korelasyon (ρ)", 0.0, 0.95, 0.70, 0.05)
+    mc_sigma_opex = st.slider("OPEX standart sapması (%)", 0.0, 30.0, 10.0, 1.0) / 100.0
+MC_DAGILIM = dict(MC_VARSAYILAN, capex_min=mc_capex_min, capex_max=mc_capex_max, sigma_verim=mc_sigma_verim,
+                  sigma_tarife=mc_sigma_tarife, sigma_artis=mc_sigma_artis, rho=mc_rho, sigma_opex=mc_sigma_opex)
+
+with st.sidebar.expander("Aşamalandırma ayarları"):
+    faz1_butce = st.slider("1. Faz yatırım bütçesi (€)", 300_000, 1_300_000, 600_000, 25_000)
+
+ORTAK = dict(
+    inv_yenileme_modu=inv_mod_kod, iskonto=iskonto_orani, vergi_orani=vergi_orani,
+    amortisman_yontemi=amort_kod, is_modeli=is_modeli, ppa_fiyati=ppa_fiyati
+)
+ref_vergi_orani = vergi_orani if vergi_orani > 0 else 0.25
+ref_vergi_yuzde = int(round(ref_vergi_orani * 100))
 
 # --- SEÇİLİ BİNA HESAPLARI ---
 gecerli_kapasite = 0.0
 toplam_panel = 0
-harita_verisi = []
 gecerli_bina_isimleri = []
 reddedilen_binalar = []
-
 for bina in secilen_binalar:
     if tum_binalar[bina]["uygun"] == "Hayır":
         reddedilen_binalar.append((bina, tum_binalar[bina]["not"]))
@@ -523,22 +1171,10 @@ for bina in secilen_binalar:
         gecerli_kapasite += tum_binalar[bina]["kwp"]
         toplam_panel += tum_binalar[bina]["panel"]
         gecerli_bina_isimleri.append(bina)
-        harita_verisi.append({
-            "Bina_Adi": bina, "Kapasite_kWp": tum_binalar[bina]["kwp"],
-            "Enlem": tum_binalar[bina]["lat"], "Boylam": tum_binalar[bina]["lon"]
-        })
 
 if gecerli_kapasite > 0:
-    res = simulasyon_hesapla(
-        kwp=gecerli_kapasite,
-        panels=toplam_panel,
-        bess_kwh=bess_kapasite,
-        bess_birim_fiyat=bess_birim_cost,
-        inv_yenileme_modu=inv_mod_kod,
-        iskonto=iskonto_orani,
-        vergi_orani=vergi_orani,
-        amortisman_yontemi=amort_kod
-    )
+    res = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kwh=bess_kapasite,
+                             bess_birim_fiyat=bess_birim_cost, **ORTAK)
     oran = res["oran"]
     inv_sayisi = res["inv_sayisi"]
 else:
@@ -546,182 +1182,284 @@ else:
     oran = 0.0
     inv_sayisi = 0
 
+TABAN_KW = dict(kwp=gecerli_kapasite, panels=toplam_panel, bess_kwh=float(bess_kapasite),
+                bess_birim_fiyat=float(bess_birim_cost), **ORTAK)
+TABAN_OGELER = tuple(sorted(TABAN_KW.items()))
+KOAL_ANAHTAR = (iskonto_orani, vergi_orani, amort_kod, is_modeli, inv_mod_kod, ppa_fiyati)
+
+
+def aktif_mc():
+    return mc_onbellek(TABAN_OGELER, mc_n, mc_seed, tuple(sorted(MC_DAGILIM.items())))
+
+
+def faz_onerisi(butce, amac="nbd", topsis_c=None, lam=0.7):
+    koal = koalisyon_onbellek(*KOAL_ANAHTAR)
+    return koal, butce_optimizasyonu(koal, butce, amac=amac, topsis_c=topsis_c, kwp_listesi=UYGUN_KWP, lam=lam)
+
 # ==============================================================================
-# ÜST BAŞLIK VE LOGO
+# ÜST BAŞLIK
 # ==============================================================================
 col_title, col_logo = st.columns([8, 1])
 with col_title:
     st.title("ETÜ Kampüs GES Karar Destek Simülatörü")
 with col_logo:
     if os.path.exists("etu_logo.png"):
-        st.image("etu_logo.png", use_container_width=True)
+        st.image("etu_logo.png", **GENIS)
+
+
+def model_ozeti_satiri():
+    vergi_txt = "vergi yok" if vergi_orani == 0 else f"kurumlar vergisi %{vergi_yuzde}, SM_VS = %{iskonto_eff * 100:.3f}"
+    inv_txt = "gerçekçi yenileme" if inv_mod_kod == "gercek" else "PVsyst VC2 mutabakat modu"
+    return (f"İş modeli: **{IS_MODELI_ADLARI[is_modeli]}** | SM = %{iskonto_yuzde:.2f} ({vergi_txt}) | "
+            f"İnvertör: {inv_txt} | BESS: {bess_kapasite:,} kWh")
+
 
 # ==============================================================================
-# 1. ANA KDS SİMÜLATÖRÜ
+# 1. ANA KARAR DESTEK EKRANI
 # ==============================================================================
-if gorunum == "Ana KDS Simülatörü":
+if gorunum == "Ana Karar Destek Ekranı":
+
+    if res is not None:
+        # --- YÖNETİCİ ÖZETİ ---
+        st.markdown("### 🧭 Yönetici Özeti")
+        mc = aktif_mc()
+        mco = mc_ozet(mc)
+        koal_ozet, faz = faz_onerisi(faz1_butce)
+        faz_binalar = maske_binalar(faz["maske"], UYGUN_BINALAR) if faz else []
+        o1, o2, o3, o4, o5 = st.columns(5)
+        o1.metric("NBD (25 yıl)", para(res["nbd"]), f"SM = %{res['iskonto_eff'] * 100:.2f}",
+                  delta_color="normal" if res["nbd"] > 0 else "inverse")
+        o2.metric("İKO", fmt_iko(res["ivo"]),
+                  f"{(res['ivo'] - res['iskonto_eff']) * 100:+.2f} puan (SM'ye göre)" if res["ivo"] is not None else None)
+        o3.metric("İskontolu Geri Ödeme", fmt_gos(res["gos_isk"]),
+                  f"Basit: {res['gos_basit']:.1f} yıl" if res["gos_basit"] is not None else None, delta_color="off")
+        o4.metric("Zarar Olasılığı P(NBD < 0)", f"%{mco['p_zarar'] * 100:.1f}",
+                  f"Monte Carlo, N = {mc['n']:,}", delta_color="off")
+        if faz:
+            o5.metric(f"Önerilen 1. Faz (bütçe {faz1_butce / 1000:,.0f} k€)", f"{len(faz_binalar)} bina, {faz['kwp']:,.0f} kWp",
+                      f"CAPEX {faz['capex'] / 1000:,.0f} k€ · NBD {faz['nbd'] / 1000:,.0f} k€", delta_color="off")
+        else:
+            o5.metric("Önerilen 1. Faz", "Bütçe yetersiz", delta_color="off")
+        karar = ("kabul edilebilir" if (res["nbd"] > 0 and res["ivo"] is not None and res["ivo"] >= res["iskonto_eff"])
+                 else "mevcut parametrelerle kabul edilemez")
+        st.info(
+            f"Seçili yapılandırma ({len(gecerli_bina_isimleri)} bina, {gecerli_kapasite:,.0f} kWp, CAPEX {para(res['capex_toplam'])}) "
+            f"ekonomik olarak **{karar}**. Belirsizlik altında NBD'nin %80 güven aralığı "
+            f"**{para(mco['nbd_p10'])} – {para(mco['nbd_p90'])}**, medyanı **{para(mco['nbd_p50'])}**. "
+            + (f"{faz1_butce:,.0f} € bütçeyle NBD'yi en büyükleyen 1. faz: {', '.join(faz_binalar)}." if faz else "")
+        )
+
+        ozet_df = pd.DataFrame([
+            ("İş modeli", IS_MODELI_ADLARI[is_modeli]), ("Seçili bina sayısı", len(gecerli_bina_isimleri)),
+            ("Seçili binalar", ", ".join(gecerli_bina_isimleri)), ("Kurulu güç (kWp)", round(gecerli_kapasite, 2)),
+            ("İnvertör", res["inv_dagilim"]), ("BESS (kWh)", bess_kapasite),
+            ("Sermaye maliyeti, vergi öncesi (%)", iskonto_yuzde), ("Kurumlar vergisi (%)", vergi_yuzde),
+            ("Kullanılan sermaye maliyeti (%)", round(res["iskonto_eff"] * 100, 3)),
+            ("İnvertör yenileme modeli", inv_mod_secim), ("CAPEX (€)", round(res["capex_toplam"], 2)),
+            ("1. yıl OPEX (€)", round(res["opex_y1"], 2)), ("Yıllık üretim (kWh)", round(res["uretim_y1"])),
+            ("Öz tüketim (kWh)", round(res["esolar_y1"])), ("Şebekeye satış (kWh)", round(res["egrid_y1"])),
+            ("NBD (€)", round(res["nbd"], 2)), ("İKO (%)", round(res["ivo"] * 100, 3) if res["ivo"] is not None else None),
+            ("İskontolu geri ödeme (yıl)", round(res["gos_isk"], 2) if res["gos_isk"] is not None else None),
+            ("LCOE, vergi hariç (€/kWh)", round(res["lcoe"], 5)),
+            ("Monte Carlo N / seed", f"{mc['n']} / {mc['seed']}"), ("P(NBD < 0) (%)", round(mco["p_zarar"] * 100, 2)),
+            ("NBD P10 / P50 / P90 (€)", f"{mco['nbd_p10']:,.0f} / {mco['nbd_p50']:,.0f} / {mco['nbd_p90']:,.0f}"),
+            ("1. Faz bütçesi (€)", faz1_butce), ("1. Faz binaları", ", ".join(faz_binalar)),
+            ("1. Faz CAPEX (€)", round(faz["capex"], 2) if faz else None), ("1. Faz NBD (€)", round(faz["nbd"], 2) if faz else None),
+        ], columns=["Gösterge", "Değer"])
+        ozet_df["Değer"] = ozet_df["Değer"].astype(str)
+        sh_aktar = shapley_onbellek(*KOAL_ANAHTAR)
+        bina_df = pd.DataFrame({"Bina": UYGUN_BINALAR, "Güç (kWp)": UYGUN_KWP,
+                                "Tekil NBD (€)": np.round(sh_aktar["tekil"], 2),
+                                "Son-giren katkı (€)": np.round(sh_aktar["son_giren"], 2),
+                                "Shapley değeri (€)": np.round(sh_aktar["shapley"], 2)})
+        gos_txt = lambda g: round(g, 2) if g <= PROJE_OMRU else "> 25"
+        mc_df = pd.DataFrame({"Gösterge": ["NBD (€)", "İKO (%)", "İskontolu geri ödeme (yıl)"],
+                              "P10": [round(mco["nbd_p10"], 2), round(mco["iko_p10"] * 100, 3), gos_txt(mco["gos_p10"])],
+                              "P50": [round(mco["nbd_p50"], 2), round(mco["iko_p50"] * 100, 3), gos_txt(mco["gos_p50"])],
+                              "P90": [round(mco["nbd_p90"], 2), round(mco["iko_p90"] * 100, 3), gos_txt(mco["gos_p90"])]})
+        d1, d2, d3 = st.columns(3)
+        xlsx = excel_dosyasi({"Özet": ozet_df, "Nakit Akışı": res["tablo"], "Bina Katkıları": bina_df,
+                              "Monte Carlo": mc_df})
+        if xlsx is not None:
+            d1.download_button("📥 Senaryo raporu (Excel)", xlsx, file_name="ETU_GES_senaryo.xlsx",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", **GENIS)
+        else:
+            d1.caption("Excel dışa aktarımı için ortama `openpyxl` paketi eklenmelidir.")
+        d2.download_button("📄 Özet göstergeler (CSV)", csv_baytlari(ozet_df), file_name="ETU_GES_ozet.csv",
+                           mime="text/csv", **GENIS)
+        d3.download_button("📄 25 yıllık nakit akışı (CSV)", csv_baytlari(res["tablo"]), file_name="ETU_GES_nakit_akisi.csv",
+                           mime="text/csv", **GENIS)
+        st.divider()
 
     for bina_adi, sebep in reddedilen_binalar:
-        st.error(f"❌ **{bina_adi} Kurulum Onayı Reddedildi!** {sebep}")
+        st.error(f"**{bina_adi}** kurulum kapsamı dışındadır: {sebep}")
 
     if res is not None:
         st.success(
-            f"✅ PVsyst VC2 Modeli Aktif: Seçilen **{len(gecerli_bina_isimleri)} bina** "
-            f"({toplam_panel:,} panel, **{gecerli_kapasite:,.2f} kWp**, {inv_sayisi} invertör) simüle edildi."
+            f"Seçilen **{len(gecerli_bina_isimleri)} bina** ({toplam_panel:,} panel, **{gecerli_kapasite:,.2f} kWp**, "
+            f"invertör: {res['inv_dagilim']}, DC/AC = {res['dc_ac']:.2f}) simüle edildi."
         )
+        st.caption(model_ozeti_satiri())
 
-        # --- TEMEL FİNANSAL METRİKLER ---
-        st.markdown("### 📊 Mühendislik Ekonomisi ve Teknik Parametreler")
+        st.markdown("### 📊 Temel Ekonomik ve Teknik Göstergeler")
         st.info(
-            f"**Panel:** JinkoSolar JKM-580N-72HL4-V N-Type (580 Wp) | "
-            f"**İnvertör:** SMA Sunny Tripower 125 ({inv_sayisi} Adet) | "
+            f"**Panel:** JinkoSolar JKM-580N-72HL4-V N-tipi (580 Wp) | "
+            f"**İnvertör:** {res['inv_dagilim']} | "
             f"**Özgül Yatırım:** {res['ozgul_capex']:.2f} €/Wp | "
-            f"**Öz Tüketim Payı:** %{res['oztuketim_orani']:.1f} | "
-            f"**İskonto:** %{iskonto_yuzde:.1f} | **Vergi:** %{vergi_yuzde}"
+            f"**Öz Tüketim Oranı (üretimin):** %{res['oztuketim_orani']:.1f}"
         )
 
         f1, f2, f3, f4, f5, f6 = st.columns(6)
-        f1.metric("Toplam CAPEX", f"{res['capex_toplam']:,.0f} €")
-        f2.metric("1. Yıl OPEX", f"{res['opex_y1']:,.0f} €/Yıl")
-        f3.metric("LCOE", f"{res['lcoe']:.4f} €/kWh")
-
+        f1.metric("Toplam CAPEX", para(res["capex_toplam"]))
+        f2.metric("1. Yıl OPEX", para(res["opex_y1"]) + "/yıl")
+        f3.metric("LCOE (vergi hariç)", f"{res['lcoe']:.4f} €/kWh")
+        sm_etiket = f"SM = %{res['iskonto_eff'] * 100:.2f}"
         if res["nbd"] > 0:
-            f4.metric("NBD (25 Yıl)", f"+{res['nbd']:,.0f} €", "Fizibl")
+            f4.metric("NBD (25 yıl)", "+" + para(res["nbd"]), sm_etiket)
         else:
-            f4.metric("NBD (25 Yıl)", f"{res['nbd']:,.0f} €", "-Zarar")
-
+            f4.metric("NBD (25 yıl)", para(res["nbd"]), "-" + sm_etiket)
         if res["ivo"] is not None:
-            ivo_yuzde = res["ivo"] * 100.0
-            fark_ivo = ivo_yuzde - iskonto_yuzde
-            ivo_etiket = "Vergi Sonrası İVO" if vergi_yuzde > 0 else "İKO / İVO"
-            f5.metric(ivo_etiket, f"%{ivo_yuzde:.2f}", f"{fark_ivo:+.2f} puan vs SM")
+            iko_y = res["ivo"] * 100.0
+            fark = iko_y - res["iskonto_eff"] * 100.0
+            f5.metric("Vergi Sonrası İKO" if vergi_orani > 0 else "İKO", f"%{iko_y:.2f}", f"{fark:+.2f} puan (SM'ye göre)")
         else:
-            f5.metric("İKO / İVO", "Hesaplanamaz", "-Negatif Akış")
-
+            f5.metric("İKO", "Hesaplanamaz", "-Negatif akış")
         if res["gos_isk"] is not None:
-            f6.metric("İskontolu GÖS", f"{res['gos_isk']:.1f} Yıl", f"Basit: {res['gos_basit']:.1f} Yıl")
+            f6.metric("İskontolu Geri Ödeme", f"{res['gos_isk']:.1f} yıl", f"Basit: {res['gos_basit']:.1f} yıl")
         else:
-            f6.metric("İskontolu GÖS", "> 25 Yıl", "-Geri Dönmez")
+            f6.metric("İskontolu Geri Ödeme", "> 25 yıl", "-Geri dönmez")
 
-        # --- DİNAMİK YÖNETİCİ KARAR ÖZETİ ---
-        karsilama_ort = (res["uretim_y1"] / ETU_ORT_TUKETIM) * 100.0
-        if res["nbd"] > 0 and (res["ivo"] is not None and res["ivo"] >= iskonto_orani):
+        brut_denge = res["uretim_y1"] / ETU_ORT_TUKETIM * 100.0
+        anlik_pay = res["esolar_y1"] / ETU_ORT_TUKETIM * 100.0
+
+        if res["nbd"] > 0 and res["ivo"] is not None and res["ivo"] >= res["iskonto_eff"]:
             st.success(
-                f"**Karar Değerlendirmesi:** Seçilen **{len(gecerli_bina_isimleri)} bina ({gecerli_kapasite:,.2f} kWp)** konfigürasyonu, "
-                f"%{iskonto_yuzde:.1f} sermaye maliyeti ve %{vergi_yuzde} kurumlar vergisi altında **+{res['nbd']:,.0f} €** Net Bugünkü Değer ve "
-                f"**%{res['ivo']*100:.2f}** İç Verim Oranı üreterek ekonomik olarak **kabul edilebilir (fizibl)** bölgededir. "
-                f"Tesis, ETÜ'nün 2023–2025 ortalama elektrik tüketiminin **%{karsilama_ort:.1f}**'ini yıllık bazda karşılamaktadır."
+                f"**Karar Değerlendirmesi:** Seçilen **{len(gecerli_bina_isimleri)} bina ({gecerli_kapasite:,.2f} kWp)** "
+                f"yapılandırması, %{res['iskonto_eff'] * 100:.2f} sermaye maliyetinde **+{res['nbd']:,.0f} €** NBD ve "
+                f"**%{res['ivo'] * 100:.2f}** İKO ile ekonomik olarak **kabul edilebilir** bölgededir. Yıllık üretim ETÜ'nün "
+                f"2023–2025 ortalama tüketiminin brüt **%{brut_denge:.1f}**'ine eşittir; bunun **%{anlik_pay:.1f}**'lik kısmı "
+                f"üretim anında kampüste doğrudan tüketilir, kalan üretim şebekeye satılır."
             )
         else:
             st.error(
-                f"**Karar Değerlendirmesi:** Seçilen parametrelerde Net Bugünkü Değer (**{res['nbd']:,.0f} €**) negatif bölgededir ve "
-                f"yatırım %{iskonto_yuzde:.1f} sermaye maliyeti eşiğini karşılamamaktadır. "
-                f"Sabit yatırım maliyetlerini paylaşmak için kurulu kapasiteyi artırmanız veya BESS/vergi parametrelerini gözden geçirmeniz önerilir."
+                f"**Karar Değerlendirmesi:** Seçilen parametrelerde NBD (**{res['nbd']:,.0f} €**) negatiftir veya İKO "
+                f"%{res['iskonto_eff'] * 100:.2f} sermaye maliyetinin altındadır. Sabit maliyetlerin daha geniş kapasiteye "
+                f"yayılması veya BESS/vergi parametrelerinin gözden geçirilmesi önerilir."
             )
 
-        # --- KAMPÜS ELEKTRİK TÜKETİMİ (2023-2025) VS PROJE ÜRETİMİ ---
         st.divider()
-        st.markdown("### ⚡ ETÜ Gerçek Elektrik Tüketimi (2023–2025) vs. Planlanan GES Üretimi")
-
-        t1, t2, t3, t4, t5 = st.columns(5)
+        st.markdown("### ⚡ ETÜ Elektrik Tüketimi (2023–2025) ve Planlanan GES Üretimi")
+        t1, t2, t3, t4 = st.columns(4)
         t1.metric("2023 Tüketimi", f"{ETU_TUKETIM['2023']:,.0f} kWh")
         t2.metric("2024 Tüketimi", f"{ETU_TUKETIM['2024']:,.0f} kWh")
         t3.metric("2025 Tüketimi", f"{ETU_TUKETIM['2025']:,.2f} kWh")
-        t4.metric("Seçili GES Üretimi", f"{res['uretim_y1']:,.0f} kWh/Yıl")
-        t5.metric("Ort. Tüketim Karşılama", f"%{karsilama_ort:.1f}", f"3 Yıl Ort: {ETU_ORT_TUKETIM/1e6:.2f} GWh")
+        t4.metric("3 Yıllık Ortalama", f"{ETU_ORT_TUKETIM:,.0f} kWh")
 
-        st.caption(
-            "Not: 2025 yılı tüketim verisi (üniversite enerji kaydındaki 3 900 128 720 ifadesi, 2023–2024 ölçeğiyle tutarlı olacak şekilde "
-            "3.900.128,72 kWh olarak) modele işlenmiştir. Seçilen binalar değiştikçe GES üretimi ve karşılama oranı dinamik olarak güncellenir."
+        u1, u2, u3 = st.columns(3)
+        u1.metric("Seçili GES Yıllık Üretimi", f"{res['uretim_y1']:,.0f} kWh")
+        u2.metric(
+            "Brüt Yıllık Üretim / Tüketim Dengesi", f"%{brut_denge:.1f}",
+            help="Yıllık toplam GES üretiminin 3 yıllık ortalama tüketime oranı. Üretimin zamanlaması dikkate alınmaz; "
+                 "öğle saatlerindeki fazla üretim şebekeye satılırken kış akşamlarındaki tüketim şebekeden karşılanır."
+        )
+        u3.metric(
+            "Doğrudan Güneşten Anlık Karşılama Payı", f"%{anlik_pay:.1f}",
+            help="Üretildiği saatte kampüste tüketilen GES enerjisinin (öz tüketim) 3 yıllık ortalama tüketime oranı. "
+                 "Öz tüketim, PVsyst VC2 saatlik yük profili (2.073 MWh/yıl) ile hesaplanmıştır; gerçek tüketim bu "
+                 "profilden yüksek olduğundan değer ihtiyatlıdır."
         )
 
         fig_tuk = go.Figure()
         fig_tuk.add_trace(go.Bar(
-            x=["2023 Tüketimi", "2024 Tüketimi", "2025 Tüketimi", "3 Yıl Ortalama", "Planlanan GES Üretimi"],
-            y=[
-                ETU_TUKETIM["2023"] / 1000.0,
-                ETU_TUKETIM["2024"] / 1000.0,
-                ETU_TUKETIM["2025"] / 1000.0,
-                ETU_ORT_TUKETIM / 1000.0,
-                res["uretim_y1"] / 1000.0
-            ],
-            marker_color=["#4A90E2", "#4A90E2", "#4A90E2", "#7F8C8D", "#2ECC71"],
-            text=[
-                f"{ETU_TUKETIM['2023']/1000:,.0f} MWh",
-                f"{ETU_TUKETIM['2024']/1000:,.0f} MWh",
-                f"{ETU_TUKETIM['2025']/1000:,.0f} MWh",
-                f"{ETU_ORT_TUKETIM/1000:,.0f} MWh",
-                f"{res['uretim_y1']/1000:,.0f} MWh"
-            ],
+            x=["2023 Tüketimi", "2024 Tüketimi", "2025 Tüketimi", "3 Yıl Ortalama", "GES Üretimi", "Doğrudan Öz Tüketim"],
+            y=[ETU_TUKETIM["2023"] / 1000.0, ETU_TUKETIM["2024"] / 1000.0, ETU_TUKETIM["2025"] / 1000.0,
+               ETU_ORT_TUKETIM / 1000.0, res["uretim_y1"] / 1000.0, res["esolar_y1"] / 1000.0],
+            marker_color=["#4A90E2", "#4A90E2", "#4A90E2", "#7F8C8D", "#2ECC71", "#F39C12"],
+            text=[f"{ETU_TUKETIM['2023'] / 1000:,.0f} MWh", f"{ETU_TUKETIM['2024'] / 1000:,.0f} MWh",
+                  f"{ETU_TUKETIM['2025'] / 1000:,.0f} MWh", f"{ETU_ORT_TUKETIM / 1000:,.0f} MWh",
+                  f"{res['uretim_y1'] / 1000:,.0f} MWh", f"{res['esolar_y1'] / 1000:,.0f} MWh"],
             textposition="outside"
         ))
         fig_tuk.update_layout(
-            title="ETÜ Yıllık Elektrik Tüketimi ile Seçili GES Üretimi Karşılaştırması (MWh/Yıl)",
-            yaxis_title="Enerji (MWh/Yıl)",
-            height=340,
-            margin=dict(t=45, b=10, l=10, r=10)
+            title="ETÜ Yıllık Elektrik Tüketimi, GES Üretimi ve Doğrudan Öz Tüketim (MWh/yıl)",
+            yaxis_title="Enerji (MWh/yıl)", height=360, margin=dict(t=45, b=10, l=10, r=10)
         )
-        st.plotly_chart(fig_tuk, use_container_width=True)
+        st.plotly_chart(fig_tuk, **GENIS)
 
-        # --- 25 YILLIK KÜMÜLATİF NAKİT AKIŞI GRAFİĞİ ---
         df_t = res["tablo"]
         fig_amort = go.Figure()
         fig_amort.add_trace(go.Scatter(
-            x=df_t["Yıl"], y=df_t["Birikmiş İskontolu Kâr"],
-            mode="lines+markers", name=f"İskontolu Kümülatif Nakit (i=%{iskonto_yuzde:.1f})",
+            x=df_t["Yıl"], y=df_t["Birikmiş İskontolu Kâr"], mode="lines+markers",
+            name=f"İskontolu kümülatif nakit (SM = %{res['iskonto_eff'] * 100:.2f})",
             line=dict(color="mediumseagreen", width=3)
         ))
         fig_amort.add_trace(go.Scatter(
-            x=df_t["Yıl"], y=df_t["Birikmiş Basit Nakit"],
-            mode="lines", name="İskontosuz (Basit) Kümülatif Nakit",
-            line=dict(color="royalblue", width=2, dash="dot")
+            x=df_t["Yıl"], y=df_t["Birikmiş Basit Nakit"], mode="lines",
+            name="İskontosuz kümülatif nakit", line=dict(color="royalblue", width=2, dash="dot")
         ))
-        fig_amort.add_hline(y=0, line_dash="dash", line_color="red", annotation_text="Başabaş Noktası (Geri Ödeme)")
+        fig_amort.add_hline(y=0, line_dash="dash", line_color="red", annotation_text="Başabaş (geri ödeme)")
         fig_amort.update_layout(
-            title="25 Yıllık Kümülatif Nakit Akışı (İskontolu vs. Basit Geri Ödeme)",
-            xaxis_title="Yıl", yaxis_title="Avro (€)", height=340, margin=dict(t=40, b=0, l=0, r=0)
+            title="25 Yıllık Kümülatif Nakit Akışı", xaxis_title="Yıl", yaxis_title="€",
+            height=340, margin=dict(t=40, b=0, l=0, r=0)
         )
-        st.plotly_chart(fig_amort, use_container_width=True)
+        st.plotly_chart(fig_amort, **GENIS)
 
         st.divider()
-
-        # --- KAMPÜS PLANI KONSEPT İLLÜSTRASYONU ---
-        st.markdown("### ☀️ ETÜ Kampüs GES Konsept İllüstrasyonu")
+        st.markdown("### ☀️ ETÜ Kampüs GES Konsept Görseli")
         kampus_plani_yolu = resim_bul("Kampus_Plani_Temiz")
         if kampus_plani_yolu:
-            st.image(kampus_plani_yolu, use_container_width=True)
-            st.caption("Erzurum Teknik Üniversitesi kampüsü genel görünümü ve planlanan GES kurulum noktaları. (Konsept görseldir, birebir panel dizilimini yansıtmaz.)")
+            st.image(kampus_plani_yolu, **GENIS)
+            st.caption("ETÜ kampüsü genel görünümü ve planlanan GES kurulum noktaları (konsept görsel).")
         else:
-            st.info("💡 'Kampus_Plani_Temiz' adlı görsel proje dizinine eklendiğinde burada sergilenecektir.")
+            st.info("'Kampus_Plani_Temiz' adlı görsel proje dizinine eklendiğinde burada gösterilecektir.")
 
-        # --- HARİTA GÖRÜNÜMÜ ---
-        st.markdown("### 🗺️ Kampüs Konumlandırması (Kuşbakışı ve 3B Görünüm)")
-        binalar_df = pd.DataFrame(harita_verisi)
-        google_satellite = pdk.Layer("TileLayer", data="https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", max_zoom=19, min_zoom=0)
+        # --- HARİTA ---
+        st.markdown("### 🗺️ Kampüs Konumlandırması")
+        harita_satirlari = []
+        for b_adi, b in tum_binalar.items():
+            if b["uygun"] == "Hayır":
+                durum, renk = f"Kapsam dışı — {b['not']}", [150, 150, 150, 230]
+            elif b_adi in gecerli_bina_isimleri:
+                durum, renk = f"Seçili — {b['kwp']:.2f} kWp, {b['panel']} panel", [230, 40, 40, 255]
+            else:
+                durum, renk = f"Uygun, seçili değil — {b['kwp']:.2f} kWp", [60, 140, 230, 230]
+            harita_satirlari.append({"Bina_Adi": b_adi, "Bilgi": durum, "Enlem": b["lat"], "Boylam": b["lon"], "Renk": renk})
+        binalar_df = pd.DataFrame(harita_satirlari)
+
+        esri_uydu = pdk.Layer(
+            "TileLayer",
+            data="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            max_zoom=19, min_zoom=0
+        )
         pin_layer = pdk.Layer(
             "ScatterplotLayer", data=binalar_df, get_position="[Boylam, Enlem]",
-            get_fill_color=[255, 0, 0, 255], get_line_color=[255, 255, 255, 255],
+            get_fill_color="Renk", get_line_color=[255, 255, 255, 255],
             get_radius=18, get_line_width=3, stroked=True, pickable=True, auto_highlight=True
         )
+        ipucu = {"html": "<b>{Bina_Adi}</b><br/>{Bilgi}", "style": {"backgroundColor": "#1e1e1e", "color": "white"}}
 
         map_col1, map_col2 = st.columns(2)
         with map_col1:
-            st.markdown("**Kuşbakışı (2B) Gerçek Uydu Yerleşim Planı**")
-            view_2d = pdk.ViewState(latitude=39.921, longitude=41.233, zoom=14.5, pitch=0)
-            r_2d = pdk.Deck(layers=[google_satellite, pin_layer], initial_view_state=view_2d, map_style=None, tooltip={"text": "📍 {Bina_Adi}\n{Kapasite_kWp} kWp"})
-            st.pydeck_chart(r_2d, use_container_width=True)
+            st.markdown("**Kuşbakışı (2B) Uydu Görünümü**")
+            r_2d = pdk.Deck(layers=[esri_uydu, pin_layer], map_style=None, tooltip=ipucu,
+                            initial_view_state=pdk.ViewState(latitude=39.921, longitude=41.233, zoom=14.5, pitch=0))
+            st.pydeck_chart(r_2d, **GENIS)
         with map_col2:
-            st.markdown("**Eğimli (3B) Uydu Arazi Görünümü**")
-            view_3d = pdk.ViewState(latitude=39.921, longitude=41.233, zoom=14.5, pitch=55, bearing=-15)
-            r_3d = pdk.Deck(layers=[google_satellite, pin_layer], initial_view_state=view_3d, map_style=None, tooltip={"text": "📍 {Bina_Adi}\n{Kapasite_kWp} kWp"})
-            st.pydeck_chart(r_3d, use_container_width=True)
+            st.markdown("**Eğimli (3B) Uydu Görünümü**")
+            r_3d = pdk.Deck(layers=[esri_uydu, pin_layer], map_style=None, tooltip=ipucu,
+                            initial_view_state=pdk.ViewState(latitude=39.921, longitude=41.233, zoom=14.5, pitch=55, bearing=-15))
+            st.pydeck_chart(r_3d, **GENIS)
+        st.caption(
+            "Kırmızı: seçili binalar · Mavi: uygun ancak seçili olmayan binalar · Gri: kapsam dışı yapılar "
+            "(üzerine gelindiğinde eleme gerekçesi görünür). Uydu görüntüsü: Esri World Imagery "
+            "(Esri, Maxar, Earthstar Geographics ve GIS kullanıcı topluluğu)."
+        )
+        st.markdown(tablo_html(pd.DataFrame(
+            [{"Kapsam Dışı Yapı": b, "Eleme Gerekçesi": v["not"]} for b, v in tum_binalar.items() if v["uygun"] == "Hayır"]
+        )), unsafe_allow_html=True)
 
         st.divider()
-
-        # --- ÇİFT GÖRSELLİ BİNA DETAYLARI ---
-        st.markdown("### 🏢 Seçili Bina Detayları ve Görselleştirmeleri")
-        st.info("Aşağıdaki sekmelere tıklayarak her binanın mimari fotoğrafını ve PVsyst yerleşim planını inceleyebilirsiniz.")
-
+        st.markdown("### 🏢 Seçili Bina Detayları")
         if len(gecerli_bina_isimleri) > 0:
             sekmeler = st.tabs(gecerli_bina_isimleri)
             for i, bina_adi in enumerate(gecerli_bina_isimleri):
@@ -731,8 +1469,9 @@ if gorunum == "Ana KDS Simülatörü":
                     with tab_col1:
                         st.markdown(f"**📍 Bina:** {bina_adi}")
                         st.markdown(f"**⚡ Kapasite:** {bina_bilgi['kwp']:.2f} kWp")
-                        st.markdown(f"**📏 Panel Sayısı:** {bina_bilgi['panel']} Adet")
-                        st.markdown(f"**☀️ Yıllık Tahmini Üretim:** {bina_bilgi['kwp'] * 1616.45:,.0f} kWh")
+                        st.markdown(f"**📏 Panel Sayısı:** {bina_bilgi['panel']} adet")
+                        st.markdown(f"**☀️ Yıllık Tahmini Üretim:** {bina_bilgi['kwp'] * OZGUL_VERIM:,.0f} kWh "
+                                    f"(kampüs ortalama özgül verimi {OZGUL_VERIM:,.0f} kWh/kWp)")
                         st.markdown(f"**📝 Not:** {bina_bilgi['not']}")
                     with tab_col2:
                         img_col1, img_col2 = st.columns(2)
@@ -741,871 +1480,1185 @@ if gorunum == "Ana KDS Simülatörü":
                         pvsyst_yolu = resim_bul(f"{temiz_isim}_pvsyst")
                         with img_col1:
                             if render_yolu:
-                                st.image(render_yolu, caption=f"{bina_adi} - Mimari Görünüm", use_container_width=True)
+                                st.image(render_yolu, caption=f"{bina_adi} — Mimari Görünüm", **GENIS)
                             else:
-                                st.caption(f"Mimari görsel bekleniyor (`{temiz_isim}.png` vb.)")
+                                st.caption(f"Mimari görsel bekleniyor (`{temiz_isim}.png`)")
                         with img_col2:
                             if pvsyst_yolu:
-                                st.image(pvsyst_yolu, caption=f"{bina_adi} - PVsyst Kuşbakışı Yerleşim", use_container_width=True)
+                                st.image(pvsyst_yolu, caption=f"{bina_adi} — PVsyst Yerleşim Planı", **GENIS)
                             else:
-                                st.caption(f"PVsyst yerleşim planı bekleniyor (`{temiz_isim}_pvsyst.png` vb.)")
+                                st.caption(f"PVsyst yerleşim planı bekleniyor (`{temiz_isim}_pvsyst.png`)")
 
         st.divider()
-
-        st.markdown("### 📋 ETÜ Kampüs Binaları Genel Envanteri")
-        df_envanter = pd.DataFrame(tum_binalar).T.reset_index().rename(
-            columns={"index": "Bina Adı", "uygun": "Kurulum", "kwp": "Kapasite (kWp)", "panel": "Panel", "lat": "Enlem", "lon": "Boylam", "not": "Gerekçe"}
+        st.markdown("### 📋 ETÜ Kampüs Binaları Envanteri")
+        df_env = pd.DataFrame(tum_binalar).T.reset_index().rename(
+            columns={"index": "Bina Adı", "uygun": "Kurulum", "kwp": "Kapasite (kWp)", "panel": "Panel",
+                     "lat": "Enlem", "lon": "Boylam", "not": "Açıklama"}
         )
-        df_html = df_envanter.copy()
-        df_html["Kapasite (kWp)"] = df_html["Kapasite (kWp)"].apply(lambda x: f"{float(x):.2f}")
-        df_html["Enlem"] = df_html["Enlem"].apply(lambda x: f"{float(x):.5f}")
-        df_html["Boylam"] = df_html["Boylam"].apply(lambda x: f"{float(x):.5f}")
-        st.markdown(df_html.to_html(index=False, escape=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+        df_env["Kapasite (kWp)"] = df_env["Kapasite (kWp)"].apply(lambda x: f"{float(x):.2f}")
+        df_env["Enlem"] = df_env["Enlem"].apply(lambda x: f"{float(x):.5f}")
+        df_env["Boylam"] = df_env["Boylam"].apply(lambda x: f"{float(x):.5f}")
+        st.markdown(tablo_html(df_env), unsafe_allow_html=True)
 
     else:
-        st.info("Lütfen sol menüden analiz etmek istediğiniz en az 1 uygun bina seçin.")
+        st.info("Lütfen sol menüden en az bir uygun bina seçin.")
 
 # ==============================================================================
-# 2. MÜHENDİSLİK EKONOMİSİ ANALİZ MODÜLÜ
+# 2. MÜHENDİSLİK EKONOMİSİ
 # ==============================================================================
 elif gorunum == "Mühendislik Ekonomisi":
-    st.title("Mühendislik Ekonomisi Analiz Modülü")
+    st.header("Mühendislik Ekonomisi Analizleri")
 
     if res is None:
-        st.warning("Lütfen sol menüden en az 1 uygun bina seçin.")
+        st.warning("Lütfen sol menüden en az bir uygun bina seçin.")
     else:
-        st.success(
-            f"Aktif Değerlendirme: {len(gecerli_bina_isimleri)} Bina ({gecerli_kapasite:,.2f} kWp) | "
-            f"BESS: {bess_kapasite:,} kWh | İskonto: %{iskonto_yuzde:.1f} | "
-            f"Vergi: %{vergi_yuzde} | Amortisman: {amort_secim}"
-        )
+        st.success(f"Aktif değerlendirme: {len(gecerli_bina_isimleri)} bina ({gecerli_kapasite:,.2f} kWp) | {model_ozeti_satiri()}")
 
-        me_tab1, me_tab2, me_tab3, me_tab4, me_tab5 = st.tabs([
-            "1. Denklik, NŞD, EDYK & NGD",
-            "2. İVO & Artımlı İVO",
-            "3. Geri Ödeme, BBN & Maliyet Eşitleme",
-            "4. Amortisman & Vergi Sonrası İVO",
-            "5. Yenileme Analizi (Vergi Öncesi / Sonrası)"
+        me_tab1, me_tab2, me_tab3, me_tab4, me_tab5, me_tab6 = st.tabs([
+            "Bugünkü, Eşdeğer Yıllık ve Gelecek Değer",
+            "İKO ve Artımlı İKO",
+            "Geri Ödeme, Başabaş ve Maliyet Eşitleme",
+            "Amortisman ve Vergi Sonrası İKO",
+            "İş Modelleri: Kamu / Ticari / ESCO",
+            "İnvertör Yenileme Analizi"
         ])
 
-        # --- TAB 1: NAKİT AKIŞLARI DENKLİĞİ, ŞİMDİKİ DEĞER, YILLIK NAKİT AKIŞI, GELECEK DEĞER ---
+        # --- BUGÜNKÜ DEĞER, EŞDEĞER YILLIK DEĞER, GELECEK DEĞER ---
         with me_tab1:
-            st.markdown("### 📐 Şimdiki Değer, Yıllık Eşdeğer ve Gelecek Değer Analizleri")
+            st.markdown("### 📐 Bugünkü Değer, Eşdeğer Yıllık Değer ve Gelecek Değer")
             st.markdown(
-                "Projenin 25 yıllık ekonomik ömrü boyunca ortaya çıkan nakit akışları; **Paranın Zaman Değeri (Nakit Akışları Denkliği)** "
-                "ilkesiyle şimdiki zamana (NŞD), yıllık eşdeğer taksitlere (EDYK) ve proje sonu gelecek değerine (NGD) indirgenmiştir:"
+                f"25 yıllık nakit akışları paranın zaman değeri ilkesiyle bugüne (NBD), eşdeğer yıllık tutarlara (EDYK) ve "
+                f"proje sonuna (NGD) indirgenmiştir. Kullanılan sermaye maliyeti: **%{res['iskonto_eff'] * 100:.3f}**."
             )
-
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("GŞD (Gelirler Şimdiki Değeri)", f"{res['gsd']:,.0f} €")
-            m2.metric("MŞD (Maliyetler Şimdiki Değeri)", f"{res['msd']:,.0f} €")
-            m3.metric("NŞD = GŞD − MŞD", f"{res['nbd']:,.0f} €", "Kabul" if res["nbd"] > 0 else "-Red")
-            m4.metric("NGD (25. Yıl Gelecek Değer)", f"{res['ngd']:,.0f} €")
-
+            m1.metric("Gelirlerin Bugünkü Değeri", f"{res['gsd']:,.0f} €")
+            m2.metric("Maliyetlerin Bugünkü Değeri", f"{res['msd']:,.0f} €")
+            m3.metric("NBD", f"{res['nbd']:,.0f} €", "Kabul" if res["nbd"] > 0 else "-Red")
+            m4.metric("NGD (25. yıl)", f"{res['ngd']:,.0f} €")
             y1, y2, y3, y4 = st.columns(4)
-            y1.metric("EDYG (Yıllık Eşdeğer Gelir)", f"{res['edyg']:,.0f} €/Yıl")
-            y2.metric("EDYM (Yıllık Eşdeğer Maliyet)", f"{res['edym']:,.0f} €/Yıl")
-            y3.metric("EDYK = EDYG − EDYM", f"{res['edyk']:,.0f} €/Yıl")
-            y4.metric("LCOE (Birim Enerji Maliyeti)", f"{res['lcoe']:.4f} €/kWh")
+            y1.metric("EDYG (Eşdeğer Yıllık Gelir)", f"{res['edyg']:,.0f} €/yıl")
+            y2.metric("EDYM (Eşdeğer Yıllık Maliyet)", f"{res['edym']:,.0f} €/yıl")
+            y3.metric("EDYK = EDYG − EDYM", f"{res['edyk']:,.0f} €/yıl")
+            y4.metric("LCOE (vergi hariç)", f"{res['lcoe']:.4f} €/kWh")
+            st.caption(
+                "LCOE = [CAPEX + BD(OPEX + yeniden yatırım)] / BD(üretim), vergi öncesi sermaye maliyetiyle (i) iskontolanır. "
+                "Maliyetlerin Bugünkü Değeri, vergili modellerde kurumlar vergisini de içerir."
+            )
 
             if res["nbd"] > 0:
                 st.info(
-                    f"**Ekonomik Değerlendirme ve Karar:** Seçili yatırım senaryosunda Gelirlerin Şimdiki Değeri "
-                    f"(**{res['gsd']:,.0f} €**), Maliyetlerin Şimdiki Değerini (**{res['msd']:,.0f} €**) aşarak "
-                    f"**+{res['nbd']:,.0f} €** pozitif Net Şimdiki Değer üretmektedir. Yıllık eşdeğer bazda proje, "
-                    f"her yıl **{res['edyk']:,.0f} €/Yıl** net eşdeğer kazanç (EDYK > 0) sağlamakta olup birim elektrik "
-                    f"üretim maliyeti (**{res['lcoe']:.4f} €/kWh**), şebeke alış tarifesinin (0,1200 €/kWh) belirgin biçimde altındadır. "
-                    f"Her üç denklik ölçütü de (NŞD > 0, EDYK > 0, NGD > 0) yatırımın **kabul edilmesini** desteklemektedir."
+                    f"**Değerlendirme:** Gelirlerin bugünkü değeri (**{res['gsd']:,.0f} €**), maliyetlerin bugünkü değerini "
+                    f"(**{res['msd']:,.0f} €**) aşarak **+{res['nbd']:,.0f} €** NBD üretmektedir. Eşdeğer yıllık bazda proje "
+                    f"her yıl **{res['edyk']:,.0f} €** net kazanç sağlar; birim üretim maliyeti (**{res['lcoe']:.4f} €/kWh**), "
+                    f"kamu perakende birim maliyetinin ({TARIFE_OZTUK_Y1:.4f} €/kWh) altındadır. NBD > 0, EDYK > 0 ve NGD > 0 "
+                    f"ölçütleri yatırımın kabulünü desteklemektedir."
                 )
             else:
                 st.warning(
-                    f"**Ekonomik Değerlendirme ve Karar:** Seçili parametrelerle Maliyetlerin Şimdiki Değeri (**{res['msd']:,.0f} €**), "
-                    f"Gelirlerin Şimdiki Değerinin (**{res['gsd']:,.0f} €**) üzerinde kalmaktadır (NŞD = **{res['nbd']:,.0f} €**, "
-                    f"EDYK = **{res['edyk']:,.0f} €/Yıl**). Bu koşullarda yatırım ekonomik olarak uygun değildir."
+                    f"**Değerlendirme:** Maliyetlerin bugünkü değeri (**{res['msd']:,.0f} €**) gelirlerin bugünkü değerini "
+                    f"(**{res['gsd']:,.0f} €**) aşmaktadır (NBD = **{res['nbd']:,.0f} €**, EDYK = **{res['edyk']:,.0f} €/yıl**)."
                 )
 
-            st.markdown("#### NŞD – İskonto Oranı (i) Duyarlılık Eğrisi")
+            st.markdown("#### NBD – İskonto Oranı Duyarlılık Eğrisi")
             oranlar = np.linspace(0.0, 0.25, 51)
-            nsd_egrisi = [
-                sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(res["nakit_akislari"]))
-                for r in oranlar
-            ]
+            nsd_egrisi = [sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(res["nakit_akislari"])) for r in oranlar]
             fig_duy = go.Figure()
-            fig_duy.add_trace(go.Scatter(
-                x=oranlar * 100.0, y=nsd_egrisi, mode="lines",
-                name="NŞD (i)", line=dict(color="#1F77B4", width=3)
-            ))
+            fig_duy.add_trace(go.Scatter(x=oranlar * 100.0, y=nsd_egrisi, mode="lines", name="NBD(i)",
+                                         line=dict(color="#1F77B4", width=3)))
             fig_duy.add_hline(y=0, line_dash="dash", line_color="red")
-            fig_duy.add_vline(
-                x=iskonto_yuzde, line_dash="dot", line_color="orange",
-                annotation_text=f"Sermaye Maliyeti (%{iskonto_yuzde:.1f})"
-            )
+            fig_duy.add_vline(x=res["iskonto_eff"] * 100.0, line_dash="dot", line_color="orange",
+                              annotation_text=f"SM (%{res['iskonto_eff'] * 100:.2f})")
             if res["ivo"] is not None and 0 <= res["ivo"] <= 0.25:
-                fig_duy.add_trace(go.Scatter(
-                    x=[res["ivo"] * 100.0], y=[0], mode="markers+text",
-                    marker=dict(color="green", size=12),
-                    text=[f"İVO = %{res['ivo']*100:.2f}"], textposition="top right",
-                    name="İç Verim Oranı (İVO)"
-                ))
-            fig_duy.update_layout(
-                xaxis_title="İskonto / Faiz Oranı (%)", yaxis_title="Net Şimdiki Değer - NŞD (€)",
-                height=360, margin=dict(t=30, b=10, l=10, r=10)
-            )
-            st.plotly_chart(fig_duy, use_container_width=True)
+                fig_duy.add_trace(go.Scatter(x=[res["ivo"] * 100.0], y=[0], mode="markers+text",
+                                             marker=dict(color="green", size=12), text=[f"İKO = %{res['ivo'] * 100:.2f}"],
+                                             textposition="top right", name="İKO"))
+            fig_duy.update_layout(xaxis_title="İskonto oranı (%)", yaxis_title="NBD (€)", height=360,
+                                  margin=dict(t=30, b=10, l=10, r=10))
+            st.plotly_chart(fig_duy, **GENIS)
 
-            st.markdown("#### 🏢 Bina Bazlı Ölçek Ekonomisi ve Geri Ödeme Karşılaştırması")
-            st.caption("Sabit proje giderleri ve dinamik öz tüketim oranı nedeniyle her binanın tek başına kurulum fizibilitesi farklılaşır.")
-            bina_kiyas = []
-            for b_adi, b_bilgi in tum_binalar.items():
-                if b_bilgi["uygun"] == "Evet":
-                    rb = simulasyon_hesapla(
-                        kwp=b_bilgi["kwp"], panels=b_bilgi["panel"],
-                        bess_kwh=0, inv_yenileme_modu=inv_mod_kod,
-                        iskonto=iskonto_orani, vergi_orani=vergi_orani, amortisman_yontemi=amort_kod
-                    )
-                    bina_kiyas.append({
-                        "Bina": b_adi,
-                        "Güç (kWp)": f"{b_bilgi['kwp']:.2f}",
-                        "Özgül CAPEX (€/Wp)": f"{rb['ozgul_capex']:.2f}",
-                        "Öz Tüketim (%)": f"%{rb['oztuketim_orani']:.1f}",
-                        "NŞD (€)": f"{rb['nbd']:,.0f}",
-                        "İVO (%)": f"%{rb['ivo']*100:.2f}" if rb["ivo"] is not None else "< %0",
-                        "İskontolu GÖS": f"{rb['gos_isk']:.1f} Yıl" if rb["gos_isk"] is not None else "> 25 Yıl"
-                    })
-            st.markdown(pd.DataFrame(bina_kiyas).to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+            # --- BİNA BAZLI KATKI: TEKİL, SON-GİREN, SHAPLEY ---
+            st.markdown("#### 🏢 Bina Bazlı Değer Katkısı: Tekil Kurulum, Marjinal Katkı ve Shapley Değeri")
+            sh = shapley_onbellek(iskonto_orani, vergi_orani, amort_kod, is_modeli, inv_mod_kod, ppa_fiyati)
+            satirlar = []
+            for i, b_adi in enumerate(UYGUN_BINALAR):
+                b = tum_binalar[b_adi]
+                rb = simulasyon_hesapla(b["kwp"], b["panel"], bess_kwh=0.0, **ORTAK)
+                satirlar.append({
+                    "Bina": b_adi,
+                    "Güç (kWp)": f"{b['kwp']:.2f}",
+                    "Tekil: İnvertör": rb["inv_dagilim"],
+                    "Tekil: Özgül CAPEX (€/Wp)": f"{rb['ozgul_capex']:.2f}",
+                    "Tekil: Öz Tüketim (%)": f"%{rb['oztuketim_orani']:.1f}",
+                    "Tekil: NBD (€)": f"{sh['tekil'][i]:,.0f}",
+                    "Tekil: İKO": fmt_iko(rb["ivo"]),
+                    "Marjinal Katkı, Son-Giren (€)": f"{sh['son_giren'][i]:,.0f}",
+                    "Shapley Değeri (€)": f"{sh['shapley'][i]:,.0f}",
+                    "Shapley Payı (%)": f"%{sh['shapley'][i] / sh['v_tam'] * 100:.1f}" if sh["v_tam"] != 0 else "—",
+                })
+            satirlar.append({
+                "Bina": "TOPLAM", "Güç (kWp)": f"{sum(tum_binalar[b]['kwp'] for b in UYGUN_BINALAR):.2f}",
+                "Tekil: İnvertör": "", "Tekil: Özgül CAPEX (€/Wp)": "", "Tekil: Öz Tüketim (%)": "",
+                "Tekil: NBD (€)": f"{sum(sh['tekil']):,.0f}", "Tekil: İKO": "",
+                "Marjinal Katkı, Son-Giren (€)": f"{sum(sh['son_giren']):,.0f}",
+                "Shapley Değeri (€)": f"{sum(sh['shapley']):,.0f}", "Shapley Payı (%)": "%100,0",
+            })
+            st.markdown(tablo_html(pd.DataFrame(satirlar)), unsafe_allow_html=True)
+            fark_sh = sum(sh["shapley"]) - sh["v_tam"]
             st.caption(
-                "Yorum: Konukevi (29,58 kWp) gibi küçük ölçekli bir çatının tek başına kurulması durumunda etüt, ruhsat, SCADA ve 125 kW invertör "
-                "kademesi gibi sabit giderler birim maliyeti yükselterek tekil fizibiliteyi düşürmektedir; ancak bu binaların kampüs geneli "
-                "bütünleşik projeye dahil edilmesi ölçek ekonomisi sayesinde toplam sistem kârlılığını destekler."
+                f"Bütünleşik 11 bina NBD'si v(N) = **{sh['v_tam']:,.0f} €**; Shapley değerleri toplamı = "
+                f"**{sum(sh['shapley']):,.0f} €** (fark {fark_sh:,.2f} €). Tekil kurulum NBD'leri toplanamaz: her bina tek başına "
+                f"değerlendirildiğinde kampüs yükünün tamamını kendi üretimiyle karşılıyormuş gibi yüksek öz tüketim oranı alır ve "
+                f"aynı yük birden fazla kez sayılır. Son-giren katkısı, binanın bütünleşik projeye en son eklenmesinin NBD'ye "
+                f"etkisidir. Shapley değeri ise binanın 2.047 olası bina koalisyonundaki ortalama marjinal katkısıdır ve "
+                f"bütünleşik NBD'yi binalar arasında eksiksiz paylaştırır. Hesaplama BESS'siz ve sol paneldeki iş modeli, "
+                f"sermaye maliyeti ve invertör yenileme varsayımlarıyla yapılır."
             )
 
-        # --- TAB 2: İVO VE ARTIMLI İVO (ΔİVO) ANALİZİ ---
+        # --- İKO VE ARTIMLI İKO ---
         with me_tab2:
-            st.markdown("### 📈 İç Verim Oranı (İVO) ve Artımlı İç Verim Oranı (ΔİVO) Analizi")
+            st.markdown("### 📈 İç Kârlılık Oranı (İKO) ve Artımlı İKO (ΔİKO)")
             st.markdown(
-                "Farklı ilk yatırım tutarlarına sahip alternatifler yalnızca tekil İVO değerlerine göre sıralandığında NŞD ölçütüyle çelişki "
-                "doğabilir. Bu nedenle ek yatırımın verimliliği, alternatifler arasındaki fark nakit akışları üzerinden hesaplanan "
-                "**Artımlı İç Verim Oranı (ΔİVO)** ile Sermaye Maliyeti (SM) karşılaştırılarak değerlendirilir (`ΔİVO ≥ SM` ise büyük yatırım seçilir)."
+                "Farklı ilk yatırım tutarlarına sahip alternatifler yalnızca tekil İKO ile sıralandığında NBD ölçütüyle çelişki "
+                "doğabilir. Ek yatırımın verimliliği, fark nakit akışlarından hesaplanan **Artımlı İKO (ΔİKO)** ile sermaye "
+                "maliyeti karşılaştırılarak değerlendirilir (ΔİKO ≥ SM ise büyük yatırım seçilir)."
             )
-
             if bess_kapasite > 0:
-                alt_kucuk_ad = f"Alternatif A: Bataryasız ({gecerli_kapasite:,.0f} kWp)"
-                alt_buyuk_ad = f"Alternatif B: Bataryalı (+{bess_kapasite:,} kWh BESS)"
-                alt_a = simulasyon_hesapla(
-                    kwp=gecerli_kapasite, panels=toplam_panel, bess_kwh=0,
-                    inv_yenileme_modu=inv_mod_kod, iskonto=iskonto_orani, vergi_orani=vergi_orani, amortisman_yontemi=amort_kod
-                )
+                alt_kucuk_ad = f"A: Bataryasız ({gecerli_kapasite:,.0f} kWp)"
+                alt_buyuk_ad = f"B: Bataryalı (+{bess_kapasite:,} kWh BESS)"
+                alt_a = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kwh=0.0, **ORTAK)
                 alt_b = res
             elif oran < 0.999:
-                alt_kucuk_ad = f"Alternatif A: Seçili Kısmi Sistem ({gecerli_kapasite:,.0f} kWp)"
-                alt_buyuk_ad = f"Alternatif B: Tam Kampüs ({CAP_FULL:,.0f} kWp)"
+                alt_kucuk_ad = f"A: Seçili kısmi sistem ({gecerli_kapasite:,.0f} kWp)"
+                alt_buyuk_ad = f"B: Tam kampüs ({CAP_FULL:,.0f} kWp)"
                 alt_a = res
-                alt_b = simulasyon_hesapla(
-                    kwp=CAP_FULL, panels=PANEL_FULL, bess_kwh=0,
-                    inv_yenileme_modu=inv_mod_kod, iskonto=iskonto_orani, vergi_orani=vergi_orani, amortisman_yontemi=amort_kod
-                )
+                alt_b = simulasyon_hesapla(CAP_FULL, PANEL_FULL, bess_kwh=0.0, **ORTAK)
             else:
-                faz1_kwp = 423.40 + 276.08 + 298.70
-                faz1_pan = 730 + 476 + 515
-                alt_kucuk_ad = f"Alternatif A: 1. Faz 3 Büyük Bina ({faz1_kwp:,.0f} kWp)"
-                alt_buyuk_ad = f"Alternatif B: Tam Kampüs 11 Bina ({CAP_FULL:,.0f} kWp)"
-                alt_a = simulasyon_hesapla(
-                    kwp=faz1_kwp, panels=faz1_pan, bess_kwh=0,
-                    inv_yenileme_modu=inv_mod_kod, iskonto=iskonto_orani, vergi_orani=vergi_orani, amortisman_yontemi=amort_kod
-                )
+                faz1 = ["Mühendislik Fakültesi", "Garaj", "İktisadi ve İdari Bilimler Fakültesi"]
+                faz1_kwp = sum(tum_binalar[b]["kwp"] for b in faz1)
+                faz1_pan = sum(tum_binalar[b]["panel"] for b in faz1)
+                alt_kucuk_ad = f"A: En büyük üç bina ({faz1_kwp:,.0f} kWp)"
+                alt_buyuk_ad = f"B: Tam kampüs, 11 bina ({CAP_FULL:,.0f} kWp)"
+                alt_a = simulasyon_hesapla(faz1_kwp, faz1_pan, bess_kwh=0.0, **ORTAK)
                 alt_b = res
 
             fark_na = [b - a for a, b in zip(alt_a["nakit_akislari"], alt_b["nakit_akislari"])]
-            delta_ivo = ivo_hesapla(fark_na)
+            delta_iko = iko_hesapla(fark_na)
             delta_nbd = alt_b["nbd"] - alt_a["nbd"]
             ek_yatirim = alt_b["capex_toplam"] - alt_a["capex_toplam"]
+            sm = res["iskonto_eff"]
 
             k1, k2, k3 = st.columns(3)
             k1.metric("Ek Yatırım (B − A)", f"{ek_yatirim:,.0f} €")
-            k2.metric("Artımlı NŞD (ΔNŞD)", f"{delta_nbd:+,.0f} €")
-            if delta_ivo is not None:
-                k3.metric("Artımlı İVO (ΔİVO)", f"%{delta_ivo*100:.2f}", f"SM: %{iskonto_yuzde:.1f}")
-            else:
-                k3.metric("Artımlı İVO (ΔİVO)", "Negatif (< %0)", f"SM: %{iskonto_yuzde:.1f}")
+            k2.metric("Artımlı NBD (ΔNBD)", f"{delta_nbd:+,.0f} €")
+            k3.metric("Artımlı İKO (ΔİKO)", fmt_iko(delta_iko), f"SM: %{sm * 100:.2f}")
+            if isaret_degisimi(fark_na) > 1:
+                st.caption("Not: Fark akışında birden fazla işaret değişimi vardır; ΔİKO tekil olmayabilir, karar NBD ile teyit edilmelidir.")
 
-            df_artimli = pd.DataFrame([
-                {
-                    "Alternatif": alt_kucuk_ad,
-                    "İlk Yatırım (€)": f"{alt_a['capex_toplam']:,.0f}",
-                    "NŞD (€)": f"{alt_a['nbd']:,.0f}",
-                    "EDYK (€/Yıl)": f"{alt_a['edyk']:,.0f}",
-                    "Tekil İVO (%)": f"%{alt_a['ivo']*100:.2f}" if alt_a["ivo"] is not None else "< %0"
-                },
-                {
-                    "Alternatif": alt_buyuk_ad,
-                    "İlk Yatırım (€)": f"{alt_b['capex_toplam']:,.0f}",
-                    "NŞD (€)": f"{alt_b['nbd']:,.0f}",
-                    "EDYK (€/Yıl)": f"{alt_b['edyk']:,.0f}",
-                    "Tekil İVO (%)": f"%{alt_b['ivo']*100:.2f}" if alt_b["ivo"] is not None else "< %0"
-                },
-                {
-                    "Alternatif": "FARK (B − A)",
-                    "İlk Yatırım (€)": f"{ek_yatirim:+,.0f}",
-                    "NŞD (€)": f"{delta_nbd:+,.0f}",
-                    "EDYK (€/Yıl)": f"{alt_b['edyk'] - alt_a['edyk']:+,.0f}",
-                    "Tekil İVO (%)": f"ΔİVO = %{delta_ivo*100:.2f}" if delta_ivo is not None else "ΔİVO < %0"
-                }
-            ])
-            st.markdown(df_artimli.to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+            st.markdown(tablo_html(pd.DataFrame([
+                {"Alternatif": alt_kucuk_ad, "İlk Yatırım (€)": f"{alt_a['capex_toplam']:,.0f}",
+                 "NBD (€)": f"{alt_a['nbd']:,.0f}", "EDYK (€/yıl)": f"{alt_a['edyk']:,.0f}", "İKO": fmt_iko(alt_a["ivo"])},
+                {"Alternatif": alt_buyuk_ad, "İlk Yatırım (€)": f"{alt_b['capex_toplam']:,.0f}",
+                 "NBD (€)": f"{alt_b['nbd']:,.0f}", "EDYK (€/yıl)": f"{alt_b['edyk']:,.0f}", "İKO": fmt_iko(alt_b["ivo"])},
+                {"Alternatif": "FARK (B − A)", "İlk Yatırım (€)": f"{ek_yatirim:+,.0f}", "NBD (€)": f"{delta_nbd:+,.0f}",
+                 "EDYK (€/yıl)": f"{alt_b['edyk'] - alt_a['edyk']:+,.0f}", "İKO": "ΔİKO = " + fmt_iko(delta_iko)},
+            ])), unsafe_allow_html=True)
 
-            ivo_a_txt = f"%{alt_a['ivo']*100:.2f}" if alt_a["ivo"] is not None else "< %0"
-            ivo_b_txt = f"%{alt_b['ivo']*100:.2f}" if alt_b["ivo"] is not None else "< %0"
-            if delta_ivo is not None and delta_ivo >= iskonto_orani:
+            if delta_iko is not None and delta_iko >= sm:
                 st.success(
-                    f"**Karar ve Değerlendirme (ΔİVO ≥ SM):** Küçük maliyetli **{alt_kucuk_ad}** daha yüksek tekil İVO ({ivo_a_txt} vs. {ivo_b_txt}) "
-                    f"gösterse dahi, ilave **{ek_yatirim:,.0f} €** tutarındaki yatırımın getiri oranı **ΔİVO = %{delta_ivo*100:.2f}** olup "
-                    f"sermaye maliyetini (**%{iskonto_yuzde:.1f}**) aşmaktadır. Bu durum ilave **+{delta_nbd:,.0f} €** NŞD yarattığı için "
-                    f"ekonomik açıdan büyük maliyetli **{alt_buyuk_ad}** tercih edilmelidir."
+                    f"**Karar (ΔİKO ≥ SM):** {alt_kucuk_ad} tekil İKO açısından {fmt_iko(alt_a['ivo'])} ile "
+                    f"{alt_buyuk_ad} ({fmt_iko(alt_b['ivo'])}) karşısında farklı görünse de, ilave **{ek_yatirim:,.0f} €** "
+                    f"yatırımın getirisi **ΔİKO = {fmt_iko(delta_iko)}** ile sermaye maliyetini (%{sm * 100:.2f}) aşmakta ve "
+                    f"**{delta_nbd:+,.0f} €** ek NBD yaratmaktadır. Büyük yatırım (**{alt_buyuk_ad}**) tercih edilmelidir."
                 )
             else:
-                divo_txt = f"%{delta_ivo*100:.2f}" if delta_ivo is not None else "< %0"
                 st.warning(
-                    f"**Karar ve Değerlendirme (ΔİVO < SM):** İlave **{ek_yatirim:,.0f} €** yatırımın artımlı verim oranı "
-                    f"(**ΔİVO = {divo_txt}**), sermaye maliyeti olan **%{iskonto_yuzde:.1f}** eşiğinin altında kalmakta ve "
-                    f"NŞD'yi **{delta_nbd:,.0f} €** azaltmaktadır. Dolayısıyla ek yatırım ekonomik olarak haklı çıkarılamaz; "
-                    f"küçük maliyetli **{alt_kucuk_ad}** seçilmelidir."
+                    f"**Karar (ΔİKO < SM):** İlave **{ek_yatirim:,.0f} €** yatırımın artımlı getirisi (ΔİKO = {fmt_iko(delta_iko)}) "
+                    f"%{sm * 100:.2f} sermaye maliyetinin altında kalmakta ve NBD'yi **{delta_nbd:,.0f} €** değiştirmektedir. "
+                    f"Ek yatırım ekonomik olarak gerekçelendirilemez; **{alt_kucuk_ad}** tercih edilmelidir."
                 )
 
-        # --- TAB 3: GERİ ÖDEME, BAŞABAŞ NOKTASI (BBN) VE MALİYET EŞİTLEME ---
+        # --- GERİ ÖDEME, BAŞABAŞ, MALİYET EŞİTLEME ---
         with me_tab3:
-            st.markdown("### ⚖️ Geri Ödeme Devresi, Başabaş Noktası (BBN) ve Maliyet Eşitleme Analizi")
-
+            st.markdown("### ⚖️ Geri Ödeme Süresi, Başabaş Analizi ve Maliyet Eşitleme")
             g1, g2, g3 = st.columns(3)
-            g1.metric("Basit (İskontosuz) GÖS", f"{res['gos_basit']:.2f} Yıl" if res["gos_basit"] else "> 25 Yıl")
-            g2.metric("İskontolu GÖS (PVsyst)", f"{res['gos_isk']:.2f} Yıl" if res["gos_isk"] else "> 25 Yıl")
+            g1.metric("Basit (iskontosuz) Geri Ödeme", fmt_gos(res["gos_basit"], 2))
+            g2.metric("İskontolu Geri Ödeme", fmt_gos(res["gos_isk"], 2))
             fark_gos = (res["gos_isk"] - res["gos_basit"]) if (res["gos_isk"] and res["gos_basit"]) else 0.0
-            g3.metric("Paranın Zaman Değeri Farkı", f"+{fark_gos:.2f} Yıl")
-
+            g3.metric("Paranın Zaman Değeri Farkı", f"+{fark_gos:.2f} yıl")
             if res["gos_isk"] is not None and res["gos_basit"] is not None:
                 st.info(
-                    f"**Geri Ödeme Değerlendirmesi:** Paranın zaman değeri ihmal edildiğinde yatırım kendini **{res['gos_basit']:.2f} yılda** "
-                    f"geri öderken, %{iskonto_yuzde:.1f} sermaye maliyeti dikkate alındığında iskontolu geri ödeme süresi **{res['gos_isk']:.2f} yıla** "
-                    f"çıkmaktadır (+{fark_gos:.2f} yıl fark). Geri ödeme süresi 25 yıllık tesis ömrünün ilk üçte birlik diliminde tamamlandığından "
-                    f"kalan ~{25.0 - res['gos_isk']:.1f} yıl boyunca tesis net değer üretmeye devam eder."
+                    f"Paranın zaman değeri ihmal edildiğinde yatırım **{res['gos_basit']:.2f} yılda** geri dönerken, "
+                    f"%{res['iskonto_eff'] * 100:.2f} sermaye maliyeti dikkate alındığında süre **{res['gos_isk']:.2f} yıla** "
+                    f"çıkmaktadır; tesis kalan ~{25.0 - res['gos_isk']:.1f} yıl boyunca net değer üretir."
                 )
 
             st.divider()
-
-            st.markdown("#### Başabaş Noktası (BBN) Analizi — $q_{BBN} = S / (p - d)$")
-            capex_yillik = res["capex_toplam"] * faktor_a_p(iskonto_orani, 25)
-            opex_edym = max(0.0, res["edym"] - capex_yillik)
-            sabit_pay = res["opex_sabit"] / res["opex_y1"] if res["opex_y1"] > 0 else 0.0
-            ort_uretim_25 = res["uretim_y1"] * float(np.mean([(1.0 - 0.004) ** (t - 1) for t in range(1, 26)]))
-            s_sabit = capex_yillik + opex_edym * sabit_pay
-            d_degisken = (opex_edym * (1.0 - sabit_pay)) / ort_uretim_25 if ort_uretim_25 > 0 else 0.0
-            p_birim = res["edyg"] / ort_uretim_25 if ort_uretim_25 > 0 else 0.08
-
-            q_bbn = s_sabit / (p_birim - d_degisken) if (p_birim > d_degisken) else 0.0
-            r_bbn = q_bbn * p_birim
-            emniyet_marji = ((ort_uretim_25 - q_bbn) / ort_uretim_25 * 100.0) if ort_uretim_25 > 0 else 0.0
-
+            st.markdown("#### Başabaş Analizi — Eşdeğer Yıllık Üretim Bazında ($q_{BBN} = S / (p - d)$)")
+            bb = basabas_analizi(res)
             b1, b2, b3, b4 = st.columns(4)
-            b1.metric("Yıllık Sabit Maliyet (S)", f"{s_sabit:,.0f} €/Yıl")
-            b2.metric("Başabaş Üretimi (q_BBN)", f"{q_bbn/1000:,.0f} MWh/Yıl")
-            b3.metric("Başabaş Geliri (R_BBN)", f"{r_bbn:,.0f} €/Yıl")
-            b4.metric("Emniyet Marjı", f"%{emniyet_marji:.1f}", "Kârlı Bölge" if emniyet_marji > 0 else "-Zarar")
-
-            q_eks = np.linspace(0, max(ort_uretim_25 * 1.25, q_bbn * 1.25), 50)
-            tm_eks = s_sabit + d_degisken * q_eks
-            tg_eks = p_birim * q_eks
-
+            b1.metric("Eşdeğer Yıllık Sabit Maliyet (S)", f"{bb['S']:,.0f} €/yıl")
+            b2.metric("Başabaş Üretimi (q_BBN)", f"{bb['q_bbn'] / 1000:,.0f} MWh/yıl")
+            b3.metric("Ortalama Birim Değer (p)", f"{bb['p']:.4f} €/kWh")
+            b4.metric("Emniyet Marjı", f"%{bb['emniyet_marji']:.1f}", "Kârlı bölge" if bb["emniyet_marji"] > 0 else "-Zarar")
+            st.caption(
+                f"Vergi öncesi, SM = %{res['iskonto'] * 100:.2f}. S, p ve eşdeğer yıllık üretim (q_eş = {bb['q_eq'] / 1000:,.0f} MWh/yıl) "
+                f"aynı tabanda, iskontolu bugünkü değerlerin A/P(i, 25) ile yıllıklaştırılmasıyla bulunur. Kurulu bir tesiste "
+                f"bakım, sigorta ve yenileme giderleri üretim miktarından bağımsız olduğundan değişken birim maliyet d ≈ 0 alınmıştır. "
+                f"p, öz tüketim ve şebekeye satışın ağırlıklı ortalama birim değeridir; üretim düştüğünde önce düşük değerli şebeke "
+                f"satışı azalacağından gerçek başabaş üretimi bu doğrusal tahminden bir miktar düşüktür."
+            )
+            q_eks = np.linspace(0, max(bb["q_eq"] * 1.25, bb["q_bbn"] * 1.25), 50)
             fig_bbn = go.Figure()
-            fig_bbn.add_trace(go.Scatter(x=q_eks / 1000.0, y=tg_eks, mode="lines", name="Toplam Gelir (TG)", line=dict(color="green", width=3)))
-            fig_bbn.add_trace(go.Scatter(x=q_eks / 1000.0, y=tm_eks, mode="lines", name="Toplam Maliyet (TM)", line=dict(color="red", width=3)))
-            fig_bbn.add_trace(go.Scatter(
-                x=[q_bbn / 1000.0], y=[r_bbn], mode="markers+text",
-                marker=dict(color="gold", size=12), text=[f"BBN ({q_bbn/1000:,.0f} MWh)"], textposition="top left", name="BBN"
-            ))
-            fig_bbn.add_vline(
-                x=ort_uretim_25 / 1000.0, line_dash="dot", line_color="cyan",
-                annotation_text=f"Planlanan Üretim ({ort_uretim_25/1000:,.0f} MWh)"
-            )
-            fig_bbn.update_layout(
-                title="Başabaş Noktası (BBN) Grafiği", xaxis_title="Yıllık Enerji Üretimi (MWh)",
-                yaxis_title="Yıllık Tutar (€/Yıl)", height=350, margin=dict(t=40, b=10, l=10, r=10)
-            )
-            st.plotly_chart(fig_bbn, use_container_width=True)
+            fig_bbn.add_trace(go.Scatter(x=q_eks / 1000.0, y=bb["p"] * q_eks, mode="lines", name="Toplam gelir",
+                                         line=dict(color="green", width=3)))
+            fig_bbn.add_trace(go.Scatter(x=q_eks / 1000.0, y=bb["S"] + bb["d"] * q_eks, mode="lines", name="Toplam maliyet",
+                                         line=dict(color="red", width=3)))
+            fig_bbn.add_trace(go.Scatter(x=[bb["q_bbn"] / 1000.0], y=[bb["r_bbn"]], mode="markers+text",
+                                         marker=dict(color="gold", size=12), text=[f"BBN ({bb['q_bbn'] / 1000:,.0f} MWh)"],
+                                         textposition="top left", name="Başabaş"))
+            fig_bbn.add_vline(x=bb["q_eq"] / 1000.0, line_dash="dot", line_color="cyan",
+                              annotation_text=f"Eşdeğer yıllık üretim ({bb['q_eq'] / 1000:,.0f} MWh)")
+            fig_bbn.update_layout(title="Başabaş Grafiği (eşdeğer yıllık bazda)", xaxis_title="Yıllık üretim (MWh)",
+                                  yaxis_title="€/yıl", height=350, margin=dict(t=40, b=10, l=10, r=10))
+            st.plotly_chart(fig_bbn, **GENIS)
 
-            if emniyet_marji > 0:
-                st.success(
-                    f"**Başabaş Değerlendirmesi:** Santralin toplam yıllık maliyetlerini (EDYM = {res['edym']:,.0f} €/Yıl) sıfır kârla "
-                    f"karşılayabilmesi için yılda en az **{q_bbn/1000:,.0f} MWh** enerji üretmesi yeterlidir. Planlanan 25 yıllık ortalama üretim "
-                    f"(**{ort_uretim_25/1000:,.0f} MWh/Yıl**) bu eşiğin çok üzerinde olup, olumsuz hava/ışınım veya kar örtüsü kaynaklı üretim "
-                    f"düşüşlerine karşı **%{emniyet_marji:.1f}** oranında yüksek bir emniyet marjı sunmaktadır."
-                )
-            else:
-                st.warning(
-                    f"**Başabaş Değerlendirmesi:** Planlanan ortalama üretim ({ort_uretim_25/1000:,.0f} MWh/Yıl), başabaş eşiği olan "
-                    f"{q_bbn/1000:,.0f} MWh/Yıl değerinin altında kaldığından proje zarar bölgesindedir."
-                )
+            st.markdown("#### Temel Parametreler İçin Başabaş (NBD = 0) Eşikleri")
+            taban_kw = dict(kwp=gecerli_kapasite, panels=toplam_panel, bess_kwh=float(bess_kapasite),
+                            bess_birim_fiyat=float(bess_birim_cost), **ORTAK)
+            es = esikler_onbellek(tuple(sorted(taban_kw.items())))
 
-            st.markdown("#### Maliyet Eşitleme Analizi: Mevcut Durum (Şebeke) vs. GES Kurma")
+            def esik_satiri(ad, sonuc, taban_deger, donustur, birim, ust_aciklama):
+                x, g_alt, g_ust = sonuc
+                if x is None:
+                    deger = ust_aciklama(g_alt, g_ust)
+                    pay = "—"
+                else:
+                    deger = f"{donustur(x):.4f} {birim}" if birim in ("€/kWh", "€/Wp") else f"{donustur(x):,.0f} {birim}"
+                    pay = f"%{(donustur(x) / taban_deger - 1) * 100:+.1f}"
+                return {"Parametre": ad, "Mevcut Değer": (f"{taban_deger:.4f} {birim}" if birim in ("€/kWh", "€/Wp")
+                                                         else f"{taban_deger:,.0f} {birim}"),
+                        "NBD = 0 Eşiği": deger, "Mevcut Değere Göre Değişim": pay}
+
+            satirlar_es = [
+                esik_satiri("PV özgül yatırım maliyeti", es["capex"], res["ozgul_capex_pv"],
+                            lambda x: x * res["ozgul_capex_pv"], "€/Wp",
+                            lambda a, b: "Aralıkta eşik yok"),
+                esik_satiri("Şebekeye satış birim bedeli (1. yıl)", es["satis"], TARIFE_SATIS_Y1,
+                            lambda x: x, "€/kWh",
+                            lambda a, b: f"Satış bedeli 0 iken bile NBD = {a:,.0f} € (eşik yok)" if a > 0 else "Aralıkta eşik yok"),
+                esik_satiri("Özgül verim", es["verim"], OZGUL_VERIM,
+                            lambda x: x * OZGUL_VERIM, "kWh/kWp",
+                            lambda a, b: "Aralıkta eşik yok"),
+                (esik_satiri("İkili anlaşma (PPA) fiyatı (1. yıl)", es["ppa"], ppa_fiyati,
+                             lambda x: x, "€/kWh",
+                             lambda a, b: f"PPA fiyatı 0 iken bile NBD = {a:,.0f} € (eşik yok)" if a > 0 else "Aralıkta eşik yok")
+                 if is_modeli == "esco" else
+                 esik_satiri("Öz tüketim birim değeri (1. yıl)", es["oztuk"], TARIFE_OZTUK_Y1,
+                             lambda x: x, "€/kWh",
+                             lambda a, b: f"Birim değer 0 iken bile NBD = {a:,.0f} € (eşik yok)" if a > 0 else "Aralıkta eşik yok")),
+            ]
+            st.markdown(tablo_html(pd.DataFrame(satirlar_es)), unsafe_allow_html=True)
+            st.caption("Her eşik, diğer tüm parametreler sabitken NBD'yi sıfırlayan değerdir (aktif iş modeli ve sermaye maliyetiyle).")
+
+            st.markdown("#### Maliyet Eşitleme: Şebekeden Alım ve GES")
+            i_me = res["iskonto"] if is_modeli == "esco" else res["iskonto_eff"]
             yillar_me = list(range(0, 26))
-            sebeke_kum = [0.0]
-            ges_kum = [res["capex_toplam"]]
+            sebeke_kum, ges_kum = [0.0], []
             s_acc = 0.0
-            g_acc = res["capex_toplam"]
+            tb = res["tablo"]
+            if is_modeli == "esco":
+                g_acc = 0.0
+                ad2 = "Alternatif 2: ESCO'dan ikili anlaşma ile alım (bugünkü değer)"
+            else:
+                g_acc = res["capex_toplam"]
+                ad2 = "Alternatif 2: GES net maliyeti (CAPEX + OPEX + yenileme + vergi − satış)"
+            ges_kum.append(g_acc)
             for yil in range(1, 26):
-                fatura_y = res["esolar_y1"] * 0.12 * ((1.0 - 0.004) ** (yil - 1)) * ((1.0 + 0.02) ** (yil - 1))
-                s_acc += fatura_y / ((1.0 + iskonto_orani) ** yil)
-                row_y = res["tablo"].iloc[yil]
-                net_ges_cikis = (row_y["İşletme Gideri"] + row_y["Vergiler"] - row_y["Elektrik Satışı"]) / ((1.0 + iskonto_orani) ** yil)
-                g_acc += net_ges_cikis
+                row = tb.iloc[yil]
+                d = 1.0 / ((1.0 + i_me) ** yil)
+                s_acc += row["Fatura Değeri (Tarife)"] * d
+                if is_modeli == "esco":
+                    g_acc += row["PPA Geliri"] * d
+                else:
+                    g_acc += (row["İşletme Gideri"] + row["Yenileme Yatırımı"] + row["Vergiler"] - row["Elektrik Satışı"]) * d
                 sebeke_kum.append(s_acc)
                 ges_kum.append(g_acc)
-
             fig_me = go.Figure()
-            fig_me.add_trace(go.Scatter(x=yillar_me, y=sebeke_kum, mode="lines+markers", name="Alternatif 1: Şebekeden Alma (Fatura Şimdiki Değeri)", line=dict(color="crimson", width=3)))
-            fig_me.add_trace(go.Scatter(x=yillar_me, y=ges_kum, mode="lines+markers", name="Alternatif 2: GES Net Maliyeti (CAPEX+OPEX+Vergi−Satış)", line=dict(color="mediumseagreen", width=3)))
-            fig_me.update_layout(
-                title="Maliyet Eşitleme Grafiği (İskontolu Kümülatif Maliyet Karşılaştırması)",
-                xaxis_title="Yıl", yaxis_title="İskontolu Kümülatif Maliyet (€)", height=340, margin=dict(t=40, b=10, l=10, r=10)
-            )
-            st.plotly_chart(fig_me, use_container_width=True)
-
-            fark_me_25 = sebeke_kum[-1] - ges_kum[-1]
+            fig_me.add_trace(go.Scatter(x=yillar_me, y=sebeke_kum, mode="lines+markers",
+                                        name="Alternatif 1: Şebekeden alım (fatura bugünkü değeri)", line=dict(color="crimson", width=3)))
+            fig_me.add_trace(go.Scatter(x=yillar_me, y=ges_kum, mode="lines+markers", name=ad2,
+                                        line=dict(color="mediumseagreen", width=3)))
+            fig_me.update_layout(title="İskontolu Kümülatif Maliyet Karşılaştırması", xaxis_title="Yıl", yaxis_title="€",
+                                 height=340, margin=dict(t=40, b=10, l=10, r=10))
+            st.plotly_chart(fig_me, **GENIS)
             st.caption(
-                f"Maliyet Eşitleme Yorumu: İki eğrinin kesişim noktası iskontolu geri ödeme yılına karşılık gelir. "
-                f"25 yıl sonunda GES alternatifi, enerjinin şebekeden satın alınmaya devam edilmesine kıyasla bugünkü değerle "
-                f"**{fark_me_25:,.0f} €** net maliyet avantajı sağlamaktadır."
+                f"25 yıl sonunda GES alternatifi, aynı enerjinin şebekeden alınmasına göre bugünkü değerle "
+                f"**{sebeke_kum[-1] - ges_kum[-1]:,.0f} €** maliyet avantajı sağlar"
+                + (" (üniversite perspektifi, SM = i)." if is_modeli == "esco" else "; iki eğrinin kesişimi iskontolu geri ödeme yılıdır.")
             )
 
-        # --- TAB 4: YIPRANMA, AMORTİSMAN VE VERGİ SONRASI İVO ---
+        # --- AMORTİSMAN VE VERGİ SONRASI İKO ---
         with me_tab4:
-            st.markdown("### 📉 Amortisman Yöntemleri ve Vergi Sonrası İç Verim Oranı (İVO) Analizi")
+            st.markdown("### 📉 Amortisman Yöntemleri ve Vergi Sonrası İKO")
             st.markdown(
-                "Vergi Usul Kanunu (VUK 439 Sıra No'lu Tebliğ) uyarınca güneş enerjisi santrallerinin yasal amortisman ömrü **10 yıl**, "
-                "hurda değeri **0 €** olarak uygulanır. Aşağıda **Doğrusal (DA)**, **Yıllar Toplamına Ayrıştırılan (YTAA)** ve "
-                "**Çift Azalan Bakiyelerden Doğrusala Dönüşen Karma (VUK)** amortisman yöntemleri ile vergi sonrası nakit akışı ve "
-                "İVO üzerindeki etkileri analiz edilmiştir."
+                "Güneş enerjisi santrali için **10 yıllık** amortisman süresi ve **0 €** hurda değeri esas alınmıştır. "
+                "Doğrusal (DA), Yıllar Toplamı (YTAA) ve Azalan Bakiyelerden Doğrusala Geçişli Karma yöntemlerin vergi sonrası "
+                "nakit akışı ve İKO üzerindeki etkileri aşağıda karşılaştırılmıştır. Kamu modelinde vergi olmadığından "
+                "amortisman nakit akışını etkilemez."
             )
+            if vergi_orani == 0:
+                st.caption(
+                    f"Aktif model vergisizdir. Vergi sonrası karşılaştırmalar referans olarak **%{ref_vergi_yuzde}** kurumlar "
+                    f"vergisi ve ticari öz tüketim modeliyle gösterilir."
+                )
+            i_ref_vs = iskonto_orani * (1.0 - ref_vergi_orani)
 
-            da_p, da_dd = amortisman_programi(res["capex_toplam"], 10, "Doğrusal (DA)")
-            ytaa_p, ytaa_dd = amortisman_programi(res["capex_toplam"], 10, "YTAA")
-            karma_p, karma_dd = amortisman_programi(res["capex_toplam"], 10, "Karma")
-
-            gsd_da = sum(p / ((1.0 + iskonto_orani) ** (t + 1)) for t, p in enumerate(da_p))
-            gsd_ytaa = sum(p / ((1.0 + iskonto_orani) ** (t + 1)) for t, p in enumerate(ytaa_p))
-            gsd_karma = sum(p / ((1.0 + iskonto_orani) ** (t + 1)) for t, p in enumerate(karma_p))
-
+            da_p, da_dd = amortisman_programi(res["capex_toplam"], VUK_OMUR, "Doğrusal (DA)")
+            ytaa_p, ytaa_dd = amortisman_programi(res["capex_toplam"], VUK_OMUR, "YTAA")
+            karma_p, karma_dd = amortisman_programi(res["capex_toplam"], VUK_OMUR, "Karma")
+            bd = lambda p: sum(x / ((1.0 + i_ref_vs) ** (t + 1)) for t, x in enumerate(p))
             a1, a2, a3 = st.columns(3)
-            a1.metric("GŞD — Doğrusal (DA)", f"{gsd_da:,.0f} €", "VUK Standart")
-            a2.metric("GŞD — YTAA", f"{gsd_ytaa:,.0f} €", f"+{gsd_ytaa - gsd_da:,.0f} € (Teorik En Yüksek)")
-            a3.metric("GŞD — Karma (ÇABA→DA)", f"{gsd_karma:,.0f} €", f"+{gsd_karma - gsd_da:,.0f} € (VUK En Avantajlı)")
-
+            a1.metric("Vergi kalkanı BD — DA", f"{ref_vergi_orani * bd(da_p):,.0f} €", "Standart")
+            a2.metric("Vergi kalkanı BD — YTAA", f"{ref_vergi_orani * bd(ytaa_p):,.0f} €",
+                      f"+{ref_vergi_orani * (bd(ytaa_p) - bd(da_p)):,.0f} € (teorik)")
+            a3.metric("Vergi kalkanı BD — Karma", f"{ref_vergi_orani * bd(karma_p):,.0f} €",
+                      f"+{ref_vergi_orani * (bd(karma_p) - bd(da_p)):,.0f} €")
             st.info(
-                f"**Amortisman Seçimi Değerlendirmesi:** Her üç yöntem de 10 yıl sonunda aynı toplam amortisman matrahını "
-                f"(**{res['capex_toplam']:,.0f} €**) giderleştirir; ancak paranın zaman değeri (%{iskonto_yuzde:.1f}) dikkate alındığında "
-                f"ilk yıllarda daha yüksek pay ayıran yöntemler vergi ödemelerini öteleyerek daha yüksek şimdiki değer üretir. "
-                f"Sıralama **GŞD(YTAA) = {gsd_ytaa:,.0f} € > GŞD(Karma) = {gsd_karma:,.0f} € > GŞD(DA) = {gsd_da:,.0f} €** şeklindedir. "
-                f"Türkiye VUK mevzuatında YTAA uygulanmadığından, vergiye tabi bir işletme için yasal olarak **en avantajlı yöntem Karma (ÇABA→DA)** yöntemidir."
+                f"Üç yöntem de 10 yılda aynı toplam tutarı (**{res['capex_toplam']:,.0f} €**) giderleştirir; ilk yıllarda daha "
+                f"yüksek pay ayıran yöntemler vergi ödemelerini öteleyerek daha yüksek bugünkü değerli vergi kalkanı sağlar "
+                f"(t = %{ref_vergi_yuzde}, SM_VS = %{i_ref_vs * 100:.3f}). Uygulamada izin verilen yöntemler arasında en avantajlısı "
+                f"azalan bakiyelerden doğrusala geçişli karma yöntemdir; YTAA teorik karşılaştırma amacıyla gösterilmiştir."
             )
-
             fig_dd = go.Figure()
             y_am = list(range(0, 11))
             fig_dd.add_trace(go.Scatter(x=y_am, y=[res["capex_toplam"]] + da_dd, mode="lines+markers", name="Doğrusal (DA)"))
             fig_dd.add_trace(go.Scatter(x=y_am, y=[res["capex_toplam"]] + ytaa_dd, mode="lines+markers", name="YTAA"))
-            fig_dd.add_trace(go.Scatter(x=y_am, y=[res["capex_toplam"]] + karma_dd, mode="lines+markers", name="Karma (ÇABA → DA)"))
-            fig_dd.update_layout(
-                title="Amortisman Yöntemlerine Göre Defter Değeri Eğrileri (10 Yıl)",
-                xaxis_title="Yıl", yaxis_title="Defter Değeri (€)", height=330, margin=dict(t=40, b=10, l=10, r=10)
-            )
-            st.plotly_chart(fig_dd, use_container_width=True)
-
-            df_am = pd.DataFrame({
-                "Yıl": list(range(1, 11)),
-                "DA Payı (€)": [f"{x:,.0f}" for x in da_p],
-                "YTAA Payı (€)": [f"{x:,.0f}" for x in ytaa_p],
-                "Karma (ÇABA→DA) Payı (€)": [f"{x:,.0f}" for x in karma_p],
-                "İskonto Faktörü (P/F)": [f"{1/((1+iskonto_orani)**t):.4f}" for t in range(1, 11)],
-                "Karma Defter Değeri (€)": [f"{x:,.0f}" for x in karma_dd],
-            })
-            st.markdown(df_am.to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+            fig_dd.add_trace(go.Scatter(x=y_am, y=[res["capex_toplam"]] + karma_dd, mode="lines+markers", name="Karma"))
+            fig_dd.update_layout(title="Defter Değeri Eğrileri (10 yıl)", xaxis_title="Yıl", yaxis_title="Defter değeri (€)",
+                                 height=330, margin=dict(t=40, b=10, l=10, r=10))
+            st.plotly_chart(fig_dd, **GENIS)
 
             st.divider()
-
-            # --- VERGİ SONRASI NAKİT AKIŞI VE VERGİ SONRASI İVO ANALİZİ ---
-            st.markdown("### 🏛️ Vergi Öncesi vs. Vergi Sonrası İç Verim Oranı (İVO) ve Vergi Kalkanı")
-
-            ref_vergi_yuzde = vergi_yuzde if vergi_yuzde > 0 else 25
-            ref_vergi_orani = ref_vergi_yuzde / 100.0
-            if vergi_yuzde == 0:
-                st.caption(
-                    "Not: Sol paneldeki aktif kurumlar vergisi oranı %0 (Kamu / ETÜ bütçesi — vergi muafiyeti) seçilidir. "
-                    "Aşağıdaki vergi sonrası analizde, projenin Yap-İşlet-Devret (YİD), ESCO veya İktisadi İşletme modeliyle yürütülmesi "
-                    "halini göstermek üzere Türkiye standart Kurumlar Vergisi oranı (**%25**, KVK Md. 32) referans alınmıştır. "
-                    "Farklı vergi oranlarını test etmek için sol paneldeki **Kurumlar Vergisi Oranı (%)** kaydırıcısını kullanabilirsiniz."
-                )
-
-            r_vo = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kapasite, bess_birim_cost, inv_mod_kod, iskonto_orani, 0.0, amort_kod)
-            r_vs = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kapasite, bess_birim_cost, inv_mod_kod, iskonto_orani, ref_vergi_orani, amort_kod)
-
-            ivo_vo_y = r_vo["ivo"] * 100.0 if r_vo["ivo"] is not None else None
-            ivo_vs_y = r_vs["ivo"] * 100.0 if r_vs["ivo"] is not None else None
-            puan_dusus = (ivo_vo_y - ivo_vs_y) if (ivo_vo_y is not None and ivo_vs_y is not None) else 0.0
-
+            st.markdown("### 🏛️ Vergi Öncesi ve Vergi Sonrası İKO, Vergi Kalkanı")
+            vs_model = is_modeli if is_modeli != "kamu" else "ticari"
+            kw_temel = dict(bess_kwh=bess_kapasite, bess_birim_fiyat=bess_birim_cost, inv_yenileme_modu=inv_mod_kod,
+                            iskonto=iskonto_orani, ppa_fiyati=ppa_fiyati)
+            r_vs =simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli=vs_model, vergi_orani=ref_vergi_orani,
+                                      amortisman_yontemi=amort_kod, **kw_temel)
+            iko_vo = r_vs["ivo_vo"]
+            iko_vs = r_vs["ivo"]
             v1, v2, v3, v4 = st.columns(4)
-            v1.metric("Vergi Öncesi İVO (%0)", f"%{ivo_vo_y:.2f}" if ivo_vo_y is not None else "< %0")
-            v2.metric(f"Vergi Sonrası İVO (%{ref_vergi_yuzde})", f"%{ivo_vs_y:.2f}" if ivo_vs_y is not None else "< %0", f"-{puan_dusus:.2f} puan")
-            v3.metric("Amortisman Vergi Kalkanı (Nominal)", f"{r_vs['vergi_kalkani_top']:,.0f} €", f"{amort_secim}")
-            v4.metric("Vergi Kalkanı Şimdiki Değeri", f"{r_vs['vergi_kalkani_pv']:,.0f} €", f"i = %{iskonto_yuzde:.1f}")
-
-            if ivo_vo_y is not None and ivo_vs_y is not None:
-                if ivo_vo_y >= iskonto_yuzde and ivo_vs_y < iskonto_yuzde:
+            v1.metric("Vergi Öncesi İKO", fmt_iko(iko_vo), f"SM = %{iskonto_yuzde:.2f}")
+            v2.metric(f"Vergi Sonrası İKO (%{ref_vergi_yuzde})", fmt_iko(iko_vs), f"SM_VS = %{i_ref_vs * 100:.3f}")
+            v3.metric("Amortisman Vergi Kalkanı (nominal)", f"{r_vs['vergi_kalkani_top']:,.0f} €", amort_secim)
+            v4.metric("Vergi Kalkanı Bugünkü Değeri", f"{r_vs['vergi_kalkani_pv']:,.0f} €", f"SM_VS = %{i_ref_vs * 100:.3f}")
+            st.caption(
+                f"Vergi öncesi İKO, vergi öncesi sermaye maliyetiyle (i); vergi sonrası İKO ise SM_VS = i × (1 − t) ile "
+                f"karşılaştırılır. Model: {IS_MODELI_ADLARI[vs_model]}. Zarar mahsubu KVK Md. 9 uyarınca en fazla 5 yıl "
+                f"(süresi dolan zarar: {r_vs['suresi_dolan_zarar']:,.0f} €)."
+            )
+            if iko_vo is not None and iko_vs is not None:
+                kabul_vo = iko_vo >= iskonto_orani
+                kabul_vs = iko_vs >= i_ref_vs
+                if kabul_vo and not kabul_vs:
                     st.error(
-                        f"**Kritik Karar Uyarısı:** Vergi öncesi iç verim oranı (**%{ivo_vo_y:.2f}**) sermaye maliyeti olan **%{iskonto_yuzde:.1f}** "
-                        f"üzerinde kalarak projeyi kârlı gösterse de, **%{ref_vergi_yuzde}** kurumlar vergisi hesaba katıldığında vergi sonrası İVO "
-                        f"**%{ivo_vs_y:.2f}** seviyesine gerileyerek beklenen kârlılık sınırının altına düşmektedir. Vergiye tabi bir işletme için "
-                        f"bu koşullarda yatırımın **reddedilmesi** gerekir; bu sonuç, ekonomik analizlerde verginin dahil edilmesinin önemini göstermektedir."
+                        f"**Kritik Karar Uyarısı:** Vergi öncesi İKO (%{iko_vo * 100:.2f}) sermaye maliyetini (%{iskonto_yuzde:.2f}) "
+                        f"aşarken, vergi sonrası İKO (%{iko_vs * 100:.2f}) vergi sonrası sermaye maliyetinin (%{i_ref_vs * 100:.3f}) "
+                        f"altında kalmaktadır. Vergiye tabi bir yatırımcı için proje bu koşullarda reddedilmelidir."
                     )
-                elif ivo_vs_y >= iskonto_yuzde:
+                elif kabul_vs:
                     st.success(
-                        f"**Vergi Sonrası İVO Değerlendirmesi:** %{ref_vergi_yuzde} kurumlar vergisi ve **{amort_secim}** amortisman indirimi sonrası "
-                        f"iç verim oranı **%{ivo_vo_y:.2f}**'den **%{ivo_vs_y:.2f}**'ye (-{puan_dusus:.2f} puan) gerilemektedir. "
-                        f"Bununla birlikte, 10 yıllık amortisman gideri projeye bugünkü değerle **{r_vs['vergi_kalkani_pv']:,.0f} €** vergi kalkanı "
-                        f"sağlamakta ve vergi sonrası İVO (%{ivo_vs_y:.2f}) sermaye maliyeti eşiğinin (%{iskonto_yuzde:.1f}) üzerinde kalarak "
-                        f"yatırımın özel sektör/YİD modelinde de **ekonomik olarak kabul edilebilir** olduğunu kanıtlamaktadır."
+                        f"**Vergi Sonrası Değerlendirme:** %{ref_vergi_yuzde} kurumlar vergisi ve {amort_secim} amortisman sonrası "
+                        f"İKO %{iko_vo * 100:.2f}'den %{iko_vs * 100:.2f}'ye gerilemekte, ancak vergi sonrası sermaye maliyetinin "
+                        f"(%{i_ref_vs * 100:.3f}) üzerinde kalmaktadır. Amortisman, bugünkü değerle **{r_vs['vergi_kalkani_pv']:,.0f} €** "
+                        f"vergi kalkanı sağlar; yatırım vergiye tabi bir yatırımcı için de kabul edilebilirdir."
                     )
                 else:
-                    st.warning(
-                        f"**Vergi Sonrası İVO Değerlendirmesi:** Hem vergi öncesi (**%{ivo_vo_y:.2f}**) hem de vergi sonrası (**%{ivo_vs_y:.2f}**) "
-                        f"iç verim oranları sermaye maliyetinin (%{iskonto_yuzde:.1f}) altında kalmaktadır; yatırım mevcut parametrelerle reddedilmelidir."
-                    )
+                    st.warning("Hem vergi öncesi hem vergi sonrası İKO ilgili sermaye maliyetlerinin altındadır; yatırım reddedilmelidir.")
 
             oran_eksen = np.linspace(0.0, 0.25, 51)
-            nsd_vo_egri = [sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(r_vo["nakit_akislari"])) for r in oran_eksen]
-            nsd_vs_egri = [sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(r_vs["nakit_akislari"])) for r in oran_eksen]
+            nbd_vo_egri = [sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(r_vs["nakit_akislari_vo"])) for r in oran_eksen]
+            nbd_vs_egri = [sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(r_vs["nakit_akislari"])) for r in oran_eksen]
+            fig_vs = go.Figure()
+            fig_vs.add_trace(go.Scatter(x=oran_eksen * 100.0, y=nbd_vo_egri, mode="lines", name="Vergi öncesi NBD",
+                                        line=dict(color="mediumseagreen", width=3)))
+            fig_vs.add_trace(go.Scatter(x=oran_eksen * 100.0, y=nbd_vs_egri, mode="lines",
+                                        name=f"Vergi sonrası NBD (%{ref_vergi_yuzde}, {amort_secim})",
+                                        line=dict(color="darkorange", width=3)))
+            fig_vs.add_hline(y=0, line_dash="dash", line_color="red")
+            fig_vs.add_vline(x=iskonto_yuzde, line_dash="dot", line_color="gray", annotation_text=f"SM (%{iskonto_yuzde:.2f})")
+            fig_vs.add_vline(x=i_ref_vs * 100.0, line_dash="dot", line_color="orange",
+                             annotation_text=f"SM_VS (%{i_ref_vs * 100:.2f})", annotation_position="bottom right")
+            fig_vs.update_layout(title="Vergi Öncesi ve Vergi Sonrası NBD(i) Eğrileri", xaxis_title="İskonto oranı (%)",
+                                 yaxis_title="NBD (€)", height=360, margin=dict(t=45, b=10, l=10, r=10))
+            st.plotly_chart(fig_vs, **GENIS)
 
-            fig_vs_ivo = go.Figure()
-            fig_vs_ivo.add_trace(go.Scatter(x=oran_eksen * 100.0, y=nsd_vo_egri, mode="lines", name="Vergi Öncesi NŞD (Kamu %0)", line=dict(color="mediumseagreen", width=3)))
-            fig_vs_ivo.add_trace(go.Scatter(x=oran_eksen * 100.0, y=nsd_vs_egri, mode="lines", name=f"Vergi Sonrası NŞD (%{ref_vergi_yuzde} Vergi — {amort_secim})", line=dict(color="darkorange", width=3)))
-            fig_vs_ivo.add_hline(y=0, line_dash="dash", line_color="red")
-            fig_vs_ivo.add_vline(x=iskonto_yuzde, line_dash="dot", line_color="gray", annotation_text=f"SM (%{iskonto_yuzde:.1f})")
-            if ivo_vo_y is not None and 0 <= ivo_vo_y <= 25:
-                fig_vs_ivo.add_trace(go.Scatter(x=[ivo_vo_y], y=[0], mode="markers+text", marker=dict(color="mediumseagreen", size=11), text=[f"İVO_VÖ: %{ivo_vo_y:.2f}"], textposition="top right", showlegend=False))
-            if ivo_vs_y is not None and 0 <= ivo_vs_y <= 25:
-                fig_vs_ivo.add_trace(go.Scatter(x=[ivo_vs_y], y=[0], mode="markers+text", marker=dict(color="darkorange", size=11), text=[f"İVO_VS: %{ivo_vs_y:.2f}"], textposition="bottom left", showlegend=False))
-            fig_vs_ivo.update_layout(
-                title=f"Vergi Öncesi vs. Vergi Sonrası NŞD(i) Eğrisi ve İVO Kayması (%{ref_vergi_yuzde} Vergi)",
-                xaxis_title="İskonto Oranı (%)", yaxis_title="Net Şimdiki Değer - NŞD (€)",
-                height=360, margin=dict(t=45, b=10, l=10, r=10)
+            st.markdown(f"#### Vergi Sonrası Nakit Akışı Tablosu (%{ref_vergi_yuzde}, {amort_secim})")
+            st.caption(
+                "(1) Vergi Öncesi N.A. = Gelir − OPEX − Yenileme Yatırımı | "
+                "(3) Vergiye Tabi Gelir = Gelir − OPEX − (2) Amortisman − Mahsup Edilen Zarar "
+                "(12. yıl yenileme yatırımı matrahtan doğrudan düşülmez; aktifleştirilip 10 yıl amorti edilir) | "
+                "(4) = t × (3) | (5) = (1) − (4)"
             )
-            st.plotly_chart(fig_vs_ivo, use_container_width=True)
-
-            st.markdown(f"#### Vergi Sonrası Nakit Akışı Hesaplama Tablosu (%{ref_vergi_yuzde} Kurumlar Vergisi — {amort_secim})")
-            st.caption("Hesaplama akışı: (3) Vergiye Tabi Gelir = (1) − (2) [önceki yıl zarar mahsubu dahil] | (4) Kurumlar Vergisi = Vergi Oranı × (3) | (5) Vergi Sonrası N.A. = (1) − (4)")
-            df_vs_5 = r_vs["tablo"][[
-                "Yıl", "Vergi Öncesi N.A.", "Amortisman Payı", "Vergiye Tabi Gelir", "Vergiler", "Yıllık Net Nakit Akışı"
-            ]].copy()
-            df_vs_5.columns = [
-                "Yıl", "(1) Vergi Öncesi N.A. (€)", "(2) Amortisman (€)",
-                "(3) Vergiye Tabi Gelir (€)", f"(4) Kurumlar Vergisi %{ref_vergi_yuzde} (€)", "(5) Vergi Sonrası N.A. (€)"
-            ]
-            df_vs_5_html = df_vs_5.copy()
-            for col in df_vs_5_html.columns:
-                if col == "Yıl":
-                    df_vs_5_html[col] = df_vs_5_html[col].astype(int).astype(str)
-                else:
-                    df_vs_5_html[col] = df_vs_5_html[col].apply(lambda x: f"{x:,.0f}")
-            st.markdown(df_vs_5_html.to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+            df_vs5 = r_vs["tablo"][["Yıl", "Vergi Öncesi N.A.", "Yenileme Yatırımı", "Amortisman Payı", "Mahsup Edilen Zarar",
+                                    "Vergiye Tabi Gelir", "Vergiler", "Yıllık Net Nakit Akışı"]].copy()
+            df_vs5.columns = ["Yıl", "(1) Vergi Öncesi N.A. (€)", "Yenileme Yatırımı (€)", "(2) Amortisman (€)",
+                              "Mahsup Edilen Zarar (€)", "(3) Vergiye Tabi Gelir (€)",
+                              f"(4) Kurumlar Vergisi %{ref_vergi_yuzde} (€)", "(5) Vergi Sonrası N.A. (€)"]
+            for col in df_vs5.columns:
+                df_vs5[col] = df_vs5[col].astype(int).astype(str) if col == "Yıl" else df_vs5[col].apply(lambda x: f"{x:,.0f}")
+            st.markdown(tablo_html(df_vs5), unsafe_allow_html=True)
 
             st.divider()
-            st.markdown(f"#### Senaryo Karşılaştırma Özeti: Kamu (%0) vs. Özel Sektör / YİD (%{ref_vergi_yuzde})")
-            r_ozel_da = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kapasite, bess_birim_cost, inv_mod_kod, iskonto_orani, ref_vergi_orani, "Doğrusal (DA)")
-            r_ozel_karma = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kapasite, bess_birim_cost, inv_mod_kod, iskonto_orani, ref_vergi_orani, "Karma")
-            r_ozel_ytaa = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kapasite, bess_birim_cost, inv_mod_kod, iskonto_orani, ref_vergi_orani, "YTAA")
+            st.markdown(f"#### Amortisman Yöntemi Karşılaştırması (%{ref_vergi_yuzde} vergi, {IS_MODELI_ADLARI[vs_model]})")
+            karsi = []
+            for ad, kod in (("Doğrusal (DA)", "Doğrusal (DA)"), ("Karma (Azalan Bakiyeler → DA)", "Karma"), ("YTAA (teorik)", "YTAA")):
+                rr = simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli=vs_model, vergi_orani=ref_vergi_orani,
+                                        amortisman_yontemi=kod, **kw_temel)
+                karsi.append({"Amortisman": ad, "NBD @ SM_VS (€)": f"{rr['nbd']:,.0f}", "Vergi Sonrası İKO": fmt_iko(rr["ivo"]),
+                              "İskontolu Geri Ödeme": fmt_gos(rr["gos_isk"]), "Toplam Vergi (€)": f"{rr['toplam_vergi']:,.0f}",
+                              "Vergi Kalkanı BD (€)": f"{rr['vergi_kalkani_pv']:,.0f}"})
+            st.markdown(tablo_html(pd.DataFrame(karsi)), unsafe_allow_html=True)
 
-            df_vergi = pd.DataFrame([
-                {
-                    "Senaryo": "Kamu / ETÜ (%0 Kurumlar Vergisi)",
-                    "NŞD (€)": f"{r_vo['nbd']:,.0f}",
-                    "İVO (%)": f"%{r_vo['ivo']*100:.2f}" if r_vo["ivo"] else "< %0",
-                    "İskontolu GÖS": f"{r_vo['gos_isk']:.1f} Yıl" if r_vo["gos_isk"] else "> 25 Yıl",
-                    "Toplam Ödenen Vergi (€)": "0"
-                },
-                {
-                    "Senaryo": f"Ticari / YİD (%{ref_vergi_yuzde} Vergi — Doğrusal DA)",
-                    "NŞD (€)": f"{r_ozel_da['nbd']:,.0f}",
-                    "İVO (%)": f"%{r_ozel_da['ivo']*100:.2f}" if r_ozel_da["ivo"] else "< %0",
-                    "İskontolu GÖS": f"{r_ozel_da['gos_isk']:.1f} Yıl" if r_ozel_da["gos_isk"] else "> 25 Yıl",
-                    "Toplam Ödenen Vergi (€)": f"{r_ozel_da['tablo']['Vergiler'].sum():,.0f}"
-                },
-                {
-                    "Senaryo": f"Ticari / YİD (%{ref_vergi_yuzde} Vergi — Karma ÇABA→DA, VUK)",
-                    "NŞD (€)": f"{r_ozel_karma['nbd']:,.0f}",
-                    "İVO (%)": f"%{r_ozel_karma['ivo']*100:.2f}" if r_ozel_karma["ivo"] else "< %0",
-                    "İskontolu GÖS": f"{r_ozel_karma['gos_isk']:.1f} Yıl" if r_ozel_karma["gos_isk"] else "> 25 Yıl",
-                    "Toplam Ödenen Vergi (€)": f"{r_ozel_karma['tablo']['Vergiler'].sum():,.0f}"
-                },
-                {
-                    "Senaryo": f"Ticari / YİD (%{ref_vergi_yuzde} Vergi — YTAA, Teorik)",
-                    "NŞD (€)": f"{r_ozel_ytaa['nbd']:,.0f}",
-                    "İVO (%)": f"%{r_ozel_ytaa['ivo']*100:.2f}" if r_ozel_ytaa["ivo"] else "< %0",
-                    "İskontolu GÖS": f"{r_ozel_ytaa['gos_isk']:.1f} Yıl" if r_ozel_ytaa["gos_isk"] else "> 25 Yıl",
-                    "Toplam Ödenen Vergi (€)": f"{r_ozel_ytaa['tablo']['Vergiler'].sum():,.0f}"
-                }
-            ])
-            st.markdown(df_vergi.to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
-
-        # --- TAB 5: YENİLEME ANALİZİ (EKONOMİK ÖMÜR + VERGİ ÖNCESİ / SONRASI YENİLEME KARARI) ---
+        # --- İŞ MODELLERİ ---
         with me_tab5:
-            st.markdown("### 🔄 İnvertör Yenileme Analizi (Ekonomik Ömür ve Vergi Etkisi)")
+            st.markdown("### 🏛️ İş Modelleri: Kamu / Ticari Öz Tüketim / ESCO–YİD")
             st.markdown(
-                f"Fotovoltaik panellerin ekonomik ömrü 25 yıl iken, dizi invertörlerinin (`Sunny Tripower 125`, "
-                f"**{inv_sayisi} adet**, toplam ekipman bedeli **{res['capex_inv_ekipman']:,.0f} €**) tipik teknik/ekonomik ömrü **10–12 yıldır**. "
-                f"Aşağıda önce invertör grubunun marjinal maliyetine dayalı optimum yenileme zamanı, ardından vergi öncesi ve vergi sonrası "
-                f"yenileme kararı (ΔİVO ve EDYM tutarlılığı) analiz edilmiştir."
+                "- **Kamu / ETÜ:** Üniversite öz kaynağıyla yatırım yapar; kurumlar vergisi yoktur. Fatura tasarrufu ve şebekeye "
+                "satış geliri üniversiteye kalır.\n"
+                "- **Ticari öz tüketim / iktisadi işletme:** Aynı nakit akışı vergiye tabi bir işletme için hesaplanır; öz tüketim "
+                "tasarrufu gider azaltımı yoluyla vergi matrahını artırır.\n"
+                f"- **ESCO / YİD:** Yatırımcı santrali kurar ve işletir; öz tüketilen enerjiyi ikili anlaşma fiyatıyla "
+                f"(**{ppa_fiyati:.3f} €/kWh**, yıllık %{ENFLASYON * 100:.0f} artış) üniversiteye satar, fazlasını şebekeye satar. "
+                f"Üniversite yatırım yapmaz; perakende birim maliyet ile anlaşma fiyatı arasındaki farkı tasarruf eder."
+            )
+            st.caption(f"Vergili modellerde kurumlar vergisi %{ref_vergi_yuzde}, SM_VS = %{i_ref_vs * 100:.3f}; üniversite tasarrufu SM = %{iskonto_yuzde:.2f} ile iskontolanır.")
+            r_kamu = simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli="kamu", amortisman_yontemi=amort_kod, **kw_temel)
+            r_tic = simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli="ticari", vergi_orani=ref_vergi_orani,
+                                       amortisman_yontemi=amort_kod, **kw_temel)
+            r_esc = simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli="esco", vergi_orani=ref_vergi_orani,
+                                       amortisman_yontemi=amort_kod, **kw_temel)
+            ozet = []
+            for ad, rr in (("Kamu / ETÜ", r_kamu), ("Ticari öz tüketim", r_tic), ("ESCO / YİD — yatırımcı", r_esc)):
+                ozet.append({"Model": ad, "Sermaye Maliyeti": f"%{rr['iskonto_eff'] * 100:.3f}",
+                             "Yatırımcı NBD (€)": f"{rr['nbd']:,.0f}", "Vergi Öncesi İKO": fmt_iko(rr["ivo_vo"]),
+                             "Vergi Sonrası İKO": fmt_iko(rr["ivo"]) if rr["vergi_orani"] > 0 else "—",
+                             "İskontolu Geri Ödeme": fmt_gos(rr["gos_isk"]), "Toplam Vergi (€)": f"{rr['toplam_vergi']:,.0f}",
+                             "Üniversite Net Faydası, BD (€)": f"{rr['nbd']:,.0f}" if rr is r_kamu else
+                             (f"{r_esc['univ_nbd']:,.0f}" if rr is r_esc else "—")})
+            st.markdown(tablo_html(pd.DataFrame(ozet)), unsafe_allow_html=True)
+            st.caption(
+                "Farklı sermaye maliyetleriyle hesaplanan NBD'ler doğrudan karşılaştırılmamalıdır; her model kendi İKO'su ile "
+                "kendi sermaye maliyeti üzerinden değerlendirilir."
             )
 
-            inv_p = res["capex_inv_ekipman"]
-            aday_edym = inv_p * faktor_a_p(iskonto_orani, 12) + (inv_p * 0.0193)  # %1.5 önleyici bakım + %0.43 VC2 sigorta payı
+            e1, e2, e3, e4 = st.columns(4)
+            e1.metric("ESCO Vergi Sonrası İKO", fmt_iko(r_esc["ivo"]), f"SM_VS = %{r_esc['iskonto_eff'] * 100:.3f}")
+            e2.metric("ESCO NBD", f"{r_esc['nbd']:,.0f} €")
+            e3.metric("Üniversite 25 Yıllık Net Tasarruf (nominal)", f"{r_esc['univ_toplam']:,.0f} €")
+            e4.metric("Üniversite Net Tasarrufu (BD)", f"{r_esc['univ_nbd']:,.0f} €", f"Kamu modeli NBD: {r_kamu['nbd']:,.0f} €")
 
+            st.markdown("#### ESCO / YİD Yatırımcı Nakit Akışı")
+            df_e = r_esc["tablo"][["Yıl", "Elektrik Satışı", "PPA Geliri", "İşletme Gideri", "Yenileme Yatırımı",
+                                   "Amortisman Payı", "Vergiye Tabi Gelir", "Vergiler", "Yıllık Net Nakit Akışı",
+                                   "Birikmiş İskontolu Kâr"]].copy()
+            for col in df_e.columns:
+                df_e[col] = df_e[col].astype(int).astype(str) if col == "Yıl" else df_e[col].apply(lambda x: f"{x:,.0f}")
+            st.markdown(tablo_html(df_e), unsafe_allow_html=True)
+
+            st.markdown("#### Üniversitenin Fatura Tasarrufu (ESCO / YİD)")
+            df_u = r_esc["tablo"][["Yıl", "Öz Tüketim (kWh)", "Fatura Değeri (Tarife)", "PPA Geliri", "Üniversite Net Tasarrufu"]].copy()
+            df_u.columns = ["Yıl", "Öz Tüketim (kWh)", "Şebekeden Alınsaydı (€)", "ESCO'ya Ödenen (€)", "Net Tasarruf (€)"]
+            df_u = df_u[df_u["Yıl"] > 0]
+            for col in df_u.columns:
+                df_u[col] = df_u[col].astype(int).astype(str) if col == "Yıl" else df_u[col].apply(lambda x: f"{x:,.0f}")
+            st.markdown(tablo_html(df_u), unsafe_allow_html=True)
+
+        # --- İNVERTÖR YENİLEME ---
+        with me_tab6:
+            inv_p = res["capex_inv_ekipman"] + res["capex_inv_kurulum"]
+            st.markdown("### 🔄 İnvertör Yenileme Analizi (Ekonomik Ömür ve Vergi Etkisi)")
+            st.markdown(
+                f"PV modüllerin ekonomik ömrü 25 yıl iken dizi invertörlerinin ({res['inv_dagilim']}; yenileme yatırımı = ekipman "
+                f"{res['capex_inv_ekipman']:,.0f} € + kurulum {res['capex_inv_kurulum']:,.0f} € = **{inv_p:,.0f} €**) tipik ekonomik "
+                f"ömrü 10–12 yıldır. Aşağıda önce marjinal maliyete dayalı yenileme zamanı, "
+                f"ardından vergi öncesi ve vergi sonrası elde tutma / yenileme kararı analiz edilmiştir."
+            )
+            with st.expander("Parametrik varsayımlar (örnek değerler — saha ve üretici verisiyle güncellenmelidir)", expanded=False):
+                pc1, pc2, pc3 = st.columns(3)
+                with pc1:
+                    n_omur = st.slider("Aday invertör ekonomik ömrü (yıl)", 8, 15, 12, 1)
+                    ariza_baz = st.slider("9. yıl arıza ve kesinti maliyeti (ekipman bedelinin %'si)", 1.0, 10.0, 4.5, 0.5) / 100.0
+                with pc2:
+                    ariza_artis = st.slider("Arıza maliyeti yıllık artış katsayısı", 1.05, 1.60, 1.32, 0.01)
+                    hurda_baz = st.slider("9. yıl piyasa/hurda değeri (%)", 0.0, 30.0, 18.0, 1.0) / 100.0
+                with pc3:
+                    hurda_dusus = st.slider("Piyasa değeri yıllık düşüşü (puan)", 0.0, 6.0, 3.0, 0.5) / 100.0
+                    yeni_bakim = st.slider("Aday invertör yıllık bakım + sigorta (%)", 0.5, 5.0, 1.93, 0.01) / 100.0
+                    eski_bakim = st.slider("Mevcut invertör yıllık bakım (%)", 1.0, 12.0, 6.0, 0.5) / 100.0
+
+            aday_edym = inv_p * faktor_a_p(iskonto_orani, n_omur) + inv_p * yeni_bakim
             yillar_yen = list(range(9, 16))
             eski_marjinal = []
             for y in yillar_yen:
-                ariza_ve_kayip = inv_p * (0.045 * (1.32 ** (y - 9)))
-                hurda_onceki = max(0.0, inv_p * (0.18 - 0.03 * (y - 9)))
-                hurda_sonraki = max(0.0, inv_p * (0.18 - 0.03 * (y - 8)))
-                amort_kaybi = hurda_onceki - hurda_sonraki
-                serm_maliyeti = hurda_onceki * iskonto_orani
-                eski_marjinal.append(ariza_ve_kayip + amort_kaybi + serm_maliyeti)
-
-            asim_yili = next((y for y, m in zip(yillar_yen, eski_marjinal) if m > aday_edym), 13)
-            yenileme_sonu = asim_yili - 1
+                ariza = inv_p * ariza_baz * (ariza_artis ** (y - 9))
+                hurda_onceki = max(0.0, inv_p * (hurda_baz - hurda_dusus * (y - 9)))
+                hurda_sonraki = max(0.0, inv_p * (hurda_baz - hurda_dusus * (y - 8)))
+                eski_marjinal.append(ariza + (hurda_onceki - hurda_sonraki) + hurda_onceki * iskonto_orani)
+            asim_yili = next((y for y, m in zip(yillar_yen, eski_marjinal) if m > aday_edym), None)
 
             yc1, yc2, yc3 = st.columns(3)
-            yc1.metric("Aday İnvertör Yatırımı", f"{inv_p:,.0f} € ({inv_sayisi} Adet)")
-            yc2.metric("Aday İnvertör Min. EDYM", f"{aday_edym:,.0f} €/Yıl")
-            yc3.metric("Optimum Yenileme Zamanı", f"{yenileme_sonu}. Yıl Sonu", f"{asim_yili}. yılda marjinal maliyet > EDYM")
+            yc1.metric("Aday İnvertör Yatırımı", f"{inv_p:,.0f} € ({inv_sayisi} adet)")
+            yc2.metric(f"Aday İnvertör EDYM ({n_omur} yıl)", f"{aday_edym:,.0f} €/yıl")
+            if asim_yili is not None:
+                yc3.metric("Önerilen Yenileme Zamanı", f"{asim_yili - 1}. yıl sonu", f"{asim_yili}. yılda marjinal maliyet > EDYM")
+            else:
+                yc3.metric("Önerilen Yenileme Zamanı", "15. yıldan sonra", "İncelenen aralıkta eşik aşılmıyor")
 
             fig_yen = go.Figure()
-            fig_yen.add_trace(go.Scatter(
-                x=yillar_yen, y=eski_marjinal, mode="lines+markers",
-                name="Eski İnvertör Yıllık Marjinal Maliyeti (€)", line=dict(color="crimson", width=3)
-            ))
-            fig_yen.add_hline(
-                y=aday_edym, line_dash="dash", line_color="mediumseagreen",
-                annotation_text=f"Yeni (Aday) İnvertör En Küçük EDYM ({aday_edym:,.0f} €/Yıl)"
-            )
-            fig_yen.update_layout(
-                title="Yenileme Karar Grafiği: Eski İnvertör Marjinal Maliyeti vs. Yeni İnvertör EDYM",
-                xaxis_title="İşletme Yılı", yaxis_title="Yıllık Maliyet (€/Yıl)", height=340, margin=dict(t=40, b=10, l=10, r=10)
-            )
-            st.plotly_chart(fig_yen, use_container_width=True)
-
-            st.info(
-                f"**Ekonomik Ömür Yorumu:** Eski invertör grubunun yıllık marjinal maliyeti {yenileme_sonu}. yıla kadar aday invertörün "
-                f"en küçük EDYM değerinin (**{aday_edym:,.0f} €/Yıl**) altında kalmakta; **{asim_yili}. yıldan itibaren** artan arıza/kesinti "
-                f"maliyetleri nedeniyle bu sınırı aşmaktadır. Bu nedenle invertörlerin **{yenileme_sonu}. yıl sonunda** yenilenmesi "
-                f"en ekonomik stratejidir."
-            )
+            fig_yen.add_trace(go.Scatter(x=yillar_yen, y=eski_marjinal, mode="lines+markers",
+                                         name="Mevcut invertör yıllık marjinal maliyeti", line=dict(color="crimson", width=3)))
+            fig_yen.add_hline(y=aday_edym, line_dash="dash", line_color="mediumseagreen",
+                              annotation_text=f"Aday invertör EDYM ({aday_edym:,.0f} €/yıl)")
+            fig_yen.update_layout(title="Yenileme Karar Grafiği (parametrik varsayımlarla)", xaxis_title="İşletme yılı",
+                                  yaxis_title="€/yıl", height=340, margin=dict(t=40, b=10, l=10, r=10))
+            st.plotly_chart(fig_yen, **GENIS)
+            st.caption("Marjinal maliyet = arıza/kesinti maliyeti + bir yıllık piyasa değeri kaybı + piyasa değerinin sermaye maliyeti. "
+                       "Katsayılar örnek varsayımdır ve yukarıdaki panelden değiştirilebilir.")
 
             st.divider()
-
-            # --- VERGİ ÖNCESİ VE VERGİ SONRASI YENİLEME KARARI (MEVCUT TUTMA VS. YENİLEME) ---
-            st.markdown("#### 🧾 Mevcut İnvertörü Elde Tutma vs. Aday İnvertörle Yenileme (Vergi Öncesi & Vergi Sonrası)")
-            st.caption(
-                "Aşağıdaki parametrik model; seçili sistemin gerçek invertör CAPEX bedeli, VUK 10 yıllık doğrusal amortisman defter değeri, "
-                "PVsyst VC2 sigorta oranı (%0,43) ve tesisin fiili yıllık enerji geliri üzerinden hesaplanır."
-            )
-
-            ref_v_yen = vergi_yuzde if vergi_yuzde > 0 else 25
-            ref_v_yen_orani = ref_v_yen / 100.0
-
+            st.markdown("#### 🧾 Mevcut İnvertörü Elde Tutma ve Yenileme (Vergi Öncesi ve Vergi Sonrası)")
             yp1, yp2, yp3 = st.columns(3)
             with yp1:
-                deg_yili = st.slider(
-                    "İnceleme Yılı (Eski İnvertör Yaşı)",
-                    min_value=6, max_value=12, value=8, step=1,
-                    help="10. yıldan önce satılırsa amortize edilmemiş defter değerinden sermaye kaybı (vergi avantajı) oluşur; 10. yıl ve sonrasında defter değeri 0 € olur."
-                )
+                deg_yili = st.slider("İnceleme yılı (mevcut invertör yaşı)", 6, 12, 8, 1)
             with yp2:
-                durus_kaybi_pct = st.slider(
-                    "Eski İnvertör Yıllık Duruş / Verim Kaybı (%)",
-                    min_value=1.0, max_value=10.0, value=4.5, step=0.5,
-                    help="Garanti sonrası arıza/duruş nedeniyle yıllık enerji gelirinde yaşanan tahmini kayıp oranı."
-                )
+                durus_kaybi_pct = st.slider("Mevcut invertör yıllık duruş / verim kaybı (gelirin %'si)", 1.0, 10.0, 4.5, 0.5)
             with yp3:
-                hurda_pct = st.slider(
-                    "Mevcut İnvertör İkinci El / Hurda Değeri (%)",
-                    min_value=0.0, max_value=15.0, value=5.0, step=1.0,
-                    help="İnceleme yılında eski invertörlerin piyasa/geri dönüşüm satış değeri (% CAPEX)."
-                )
+                hurda_pct = st.slider("Mevcut invertör ikinci el / hurda değeri (%)", 0.0, 15.0, 5.0, 1.0)
 
-            yillik_gelir_baz = float(res["tablo"].iloc[min(deg_yili, 25)]["Elektrik Satışı"] + res["tablo"].iloc[min(deg_yili, 25)]["Öz Tüketim Tasarrufu"])
-            yeni_inv_masraf = inv_p * 0.0193  # %1.5 önleyici bakım + %0.43 VC2 sigorta oranı
-            eski_inv_masraf = (inv_p * 0.06) + (yillik_gelir_baz * (durus_kaybi_pct / 100.0)) + (inv_p * 0.0043)
+            satir = res["tablo"].iloc[min(deg_yili, 25)]
+            yillik_gelir_baz = float(satir["Elektrik Satışı"] + satir["Fatura Değeri (Tarife)"])
+            yeni_inv_masraf = inv_p * yeni_bakim
+            eski_inv_masraf = inv_p * eski_bakim + yillik_gelir_baz * (durus_kaybi_pct / 100.0) + inv_p * 0.0043
 
             ya = invertor_yenileme_vergi_analizi(
-                inv_p=inv_p,
-                degerlendirme_yili=deg_yili,
-                eski_yillik_masraf=eski_inv_masraf,
-                yeni_yillik_masraf=yeni_inv_masraf,
-                piyasa_hurda_orani=hurda_pct / 100.0,
-                vergi_orani=ref_v_yen_orani,
-                i_vo=iskonto_orani,
-                n_kalan=10
+                inv_p=inv_p, degerlendirme_yili=deg_yili, eski_yillik_masraf=eski_inv_masraf,
+                yeni_yillik_masraf=yeni_inv_masraf, piyasa_hurda_orani=hurda_pct / 100.0,
+                vergi_orani=ref_vergi_orani, i_vo=iskonto_orani, n_analiz=n_omur
             )
-
             s1, s2, s3, s4 = st.columns(4)
-            s1.metric(f"{deg_yili}. Yıl Defter Değeri (DD)", f"{ya['dd_eski']:,.0f} €", f"Kalan VUK: {ya['kalan_vuk_yil']} Yıl")
-            s2.metric("Şimdiki Piyasa / Hurda Değeri", f"{ya['piyasa_eski_t0']:,.0f} €")
+            s1.metric(f"{deg_yili}. Yıl Defter Değeri", f"{ya['dd_eski']:,.0f} €", f"Kalan amortisman: {ya['kalan_vuk_yil']} yıl")
+            s2.metric("Piyasa / Hurda Değeri", f"{ya['piyasa_eski_t0']:,.0f} €")
             if ya["sermaye_farki"] >= 0:
-                s3.metric("Sermaye Kaybı (DD − Piyasa)", f"{ya['sermaye_farki']:,.0f} €", f"Vergi Kazancı: +{ya['vergi_etkisi_t0']:,.0f} €")
+                s3.metric("Sermaye Kaybı (DD − Piyasa)", f"{ya['sermaye_farki']:,.0f} €", f"Vergi kazancı: +{ya['vergi_etkisi_t0']:,.0f} €")
             else:
-                s3.metric("Sermaye Kazancı (Piyasa − DD)", f"{abs(ya['sermaye_farki']):,.0f} €", f"Vergi Yükü: {ya['vergi_etkisi_t0']:,.0f} €")
-            s4.metric("Eski İnvertör Vergi Sonrası Değeri", f"{ya['vsd_eski_t0']:,.0f} €", "t = 0 Fırsat Maliyeti")
+                s3.metric("Sermaye Kazancı (Piyasa − DD)", f"{abs(ya['sermaye_farki']):,.0f} €", f"Vergi yükü: {ya['vergi_etkisi_t0']:,.0f} €")
+            s4.metric("Mevcut İnvertörün Vergi Sonrası Değeri", f"{ya['vsd_eski_t0']:,.0f} €", "t = 0 fırsat maliyeti")
 
-            karar_vo = "Yenile (Yeni İnvertör)" if (ya["delta_ivo_vo"] is not None and ya["delta_ivo_vo"] >= iskonto_orani) else "Elde Tut (Mevcut İnvertör)"
-            karar_vs = "Yenile (Yeni İnvertör)" if (ya["delta_ivo_vs"] is not None and ya["delta_ivo_vs"] >= ya["i_vs"]) else "Elde Tut (Mevcut İnvertör)"
-
-            df_yen_vergi = pd.DataFrame([
-                {
-                    "Analiz Türü": f"Vergi Öncesi (SM = %{iskonto_yuzde:.2f})",
-                    "Mevcut İnvertör EDYM (€/Yıl)": f"{ya['edym_a_vo']:,.0f}",
-                    "Yeni İnvertör EDYM (€/Yıl)": f"{ya['edym_b_vo']:,.0f}",
-                    "Artımlı İVO (ΔİVO)": f"%{ya['delta_ivo_vo']*100:.2f}" if ya["delta_ivo_vo"] is not None else "< %0",
-                    "Ekonomik Karar": karar_vo
-                },
-                {
-                    "Analiz Türü": f"Vergi Sonrası %{ref_v_yen} (SM_VS = %{ya['i_vs']*100:.2f})",
-                    "Mevcut İnvertör EDYM (€/Yıl)": f"{ya['edym_a_vs']:,.0f}",
-                    "Yeni İnvertör EDYM (€/Yıl)": f"{ya['edym_b_vs']:,.0f}",
-                    "Artımlı İVO (ΔİVO_VS)": f"%{ya['delta_ivo_vs']*100:.2f}" if ya["delta_ivo_vs"] is not None else "< %0",
-                    "Ekonomik Karar": karar_vs
-                }
-            ])
-            st.markdown(df_yen_vergi.to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
-
-            divo_vo_s = f"%{ya['delta_ivo_vo']*100:.2f}" if ya["delta_ivo_vo"] is not None else "< %0"
-            divo_vs_s = f"%{ya['delta_ivo_vs']*100:.2f}" if ya["delta_ivo_vs"] is not None else "< %0"
-            if karar_vs.startswith("Yenile"):
+            karar_vo = "Yenile" if (ya["delta_ivo_vo"] is not None and ya["delta_ivo_vo"] >= iskonto_orani) else "Elde tut"
+            karar_vs = "Yenile" if (ya["delta_ivo_vs"] is not None and ya["delta_ivo_vs"] >= ya["i_vs"]) else "Elde tut"
+            st.markdown(tablo_html(pd.DataFrame([
+                {"Analiz": f"Vergi öncesi (SM = %{iskonto_yuzde:.2f})", "Mevcut EDYM (€/yıl)": f"{ya['edym_a_vo']:,.0f}",
+                 "Aday EDYM (€/yıl)": f"{ya['edym_b_vo']:,.0f}", "ΔİKO": fmt_iko(ya["delta_ivo_vo"]), "Karar": karar_vo},
+                {"Analiz": f"Vergi sonrası %{ref_vergi_yuzde} (SM_VS = %{ya['i_vs'] * 100:.3f})", "Mevcut EDYM (€/yıl)": f"{ya['edym_a_vs']:,.0f}",
+                 "Aday EDYM (€/yıl)": f"{ya['edym_b_vs']:,.0f}", "ΔİKO": fmt_iko(ya["delta_ivo_vs"]), "Karar": karar_vs},
+            ])), unsafe_allow_html=True)
+            st.caption(f"Analiz ufku ve aday invertör EDYM'si aynı ekonomik ömürle ({n_omur} yıl) hesaplanır.")
+            if karar_vs == "Yenile":
                 st.success(
-                    f"**Yenileme Kararı Değerlendirmesi ({deg_yili}. Yıl):** Mevcut invertörlerin tahmini yıllık bakım ve duruş kaybı maliyeti "
-                    f"(**{eski_inv_masraf:,.0f} €/Yıl**), yeni invertörlerin işletme maliyetine (**{yeni_inv_masraf:,.0f} €/Yıl**) kıyasla "
-                    f"oldukça yüksektir. Vergi sonrası artımlı verim oranı (**ΔİVO_VS = {divo_vs_s} ≥ %{ya['i_vs']*100:.2f}**) ve yıllık eşdeğer maliyet "
-                    f"(**{ya['edym_b_vs']:,.0f} €/Yıl < {ya['edym_a_vs']:,.0f} €/Yıl**) her iki yöntemde de tutarlı biçimde **yenileme** kararını vermektedir."
+                    f"**Yenileme Kararı ({deg_yili}. yıl):** Mevcut invertörlerin yıllık bakım ve duruş maliyeti (**{eski_inv_masraf:,.0f} €/yıl**), "
+                    f"aday invertörlerin işletme maliyetinin (**{yeni_inv_masraf:,.0f} €/yıl**) belirgin biçimde üzerindedir. Vergi sonrası "
+                    f"ΔİKO ({fmt_iko(ya['delta_ivo_vs'])} ≥ %{ya['i_vs'] * 100:.3f}) ve EDYM karşılaştırması yenilemeyi desteklemektedir."
                 )
             else:
                 st.warning(
-                    f"**Yenileme Kararı Değerlendirmesi ({deg_yili}. Yıl):** Mevcut invertörlerin tahmini yıllık maliyeti ({eski_inv_masraf:,.0f} €/Yıl) "
-                    f"altında vergi öncesi ΔİVO (**{divo_vo_s}**) ve vergi sonrası ΔİVO (**{divo_vs_s}**) beklenen minimum kârlılık oranlarının altında "
-                    f"kalmakta; ayrıca EDYM karşılaştırması da mevcut ekipmanın daha düşük yıllık maliyetli (**{ya['edym_a_vs']:,.0f} €/Yıl < {ya['edym_b_vs']:,.0f} €/Yıl**) "
-                    f"olduğunu doğrulamaktadır. Bu koşullarda mevcut invertörlerin **elde tutulması** daha ekonomiktir."
+                    f"**Yenileme Kararı ({deg_yili}. yıl):** Vergi öncesi ΔİKO ({fmt_iko(ya['delta_ivo_vo'])}) ve vergi sonrası ΔİKO "
+                    f"({fmt_iko(ya['delta_ivo_vs'])}) ilgili sermaye maliyetlerinin altındadır; mevcut invertörlerin elde tutulması daha ekonomiktir."
                 )
 
             st.divider()
-            st.markdown("#### PVsyst VC2 Karşılık Modu vs. Gerçekçi Toplu Nakit Çıkışı Karşılaştırması")
-            r_pv_mod = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kapasite, bess_birim_cost, "pvsyst", iskonto_orani, vergi_orani, amort_kod)
-            r_gr_mod = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kapasite, bess_birim_cost, "gercek", iskonto_orani, vergi_orani, amort_kod)
-            df_ymod = pd.DataFrame([
-                {
-                    "Yenileme Modu": "PVsyst VC2 Baz Modu (12. & 25. Yıl Karşılık)",
-                    "NŞD (€)": f"{r_pv_mod['nbd']:,.0f}",
-                    "İVO (%)": f"%{r_pv_mod['ivo']*100:.2f}" if r_pv_mod["ivo"] else "< %0",
-                    "İskontolu GÖS": f"{r_pv_mod['gos_isk']:.1f} Yıl" if r_pv_mod["gos_isk"] else "> 25 Yıl",
-                    "12. Yıl OPEX (€)": f"{r_pv_mod['tablo'].iloc[12]['İşletme Gideri']:,.0f}"
-                },
-                {
-                    "Yenileme Modu": f"Gerçekçi Toplu Yenileme (12. Yıl {inv_p:,.0f} € + Enflasyon)",
-                    "NŞD (€)": f"{r_gr_mod['nbd']:,.0f}",
-                    "İVO (%)": f"%{r_gr_mod['ivo']*100:.2f}" if r_gr_mod["ivo"] else "< %0",
-                    "İskontolu GÖS": f"{r_gr_mod['gos_isk']:.1f} Yıl" if r_gr_mod["gos_isk"] else "> 25 Yıl",
-                    "12. Yıl OPEX (€)": f"{r_gr_mod['tablo'].iloc[12]['İşletme Gideri']:,.0f}"
-                }
-            ])
-            st.markdown(df_ymod.to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+            st.markdown("#### Yenileme Modeli Karşılaştırması: Gerçekçi Yenileme ve PVsyst VC2 Mutabakat Modu")
+            kw_mod = dict(bess_kwh=bess_kapasite, bess_birim_fiyat=bess_birim_cost, iskonto=iskonto_orani,
+                          vergi_orani=vergi_orani, amortisman_yontemi=amort_kod, is_modeli=is_modeli, ppa_fiyati=ppa_fiyati)
+            r_gr = simulasyon_hesapla(gecerli_kapasite, toplam_panel, inv_yenileme_modu="gercek", **kw_mod)
+            r_pv = simulasyon_hesapla(gecerli_kapasite, toplam_panel, inv_yenileme_modu="pvsyst", **kw_mod)
+            st.markdown(tablo_html(pd.DataFrame([
+                {"Yenileme Modeli": f"Gerçekçi: 12. yıl ekipman + kurulum ({res['capex_inv_ekipman'] + res['capex_inv_kurulum']:,.0f} € + enflasyon)",
+                 "NBD (€)": f"{r_gr['nbd']:,.0f}", "İKO": fmt_iko(r_gr["ivo"]), "İskontolu Geri Ödeme": fmt_gos(r_gr["gos_isk"]),
+                 "25 Yılda Yenileme Harcaması (€)": f"{r_gr['toplam_yenileme']:,.0f}"},
+                {"Yenileme Modeli": "PVsyst VC2 girdisi: 12. ve 25. yılda ekipman/12 işletme gideri",
+                 "NBD (€)": f"{r_pv['nbd']:,.0f}", "İKO": fmt_iko(r_pv["ivo"]), "İskontolu Geri Ödeme": fmt_gos(r_pv["gos_isk"]),
+                 "25 Yılda Yenileme Harcaması (€)": f"{sum((r_pv['capex_inv_ekipman'] / 12.0) * (1 + ENFLASYON) ** (y - 1) for y in (12, 25)):,.0f}"},
+            ])), unsafe_allow_html=True)
 
 # ==============================================================================
-# 3. PVSYST: SİSTEM ÖZETİ SAYFASI (VC2 VERİLERİYLE GÜNCELLENDİ)
+# RİSK VE DUYARLILIK ANALİZİ
+# ==============================================================================
+elif gorunum == "Risk ve Duyarlılık Analizi":
+    st.header("Risk ve Duyarlılık Analizi")
+    if res is None:
+        st.warning("Lütfen sol menüden en az bir uygun bina seçin.")
+    else:
+        st.success(f"Aktif değerlendirme: {len(gecerli_bina_isimleri)} bina ({gecerli_kapasite:,.2f} kWp) | {model_ozeti_satiri()}")
+
+        # --- TORNADO ---
+        st.markdown("### 🌪️ Tek Yönlü Duyarlılık (Tornado) Analizi")
+        st.markdown(
+            "Her parametre, diğerleri baz değerinde tutularak kötümser ve iyimser bant değerine çekilmiş; NBD ve İKO'daki "
+            "değişim, salınım büyüklüğüne göre sıralanmıştır."
+        )
+        tor = tornado_onbellek(TABAN_OGELER, is_modeli == "esco")
+        satir_t = tor["satirlar"]
+        tt1, tt2 = st.tabs(["NBD", "İKO"])
+
+        def tornado_grafigi(anahtar_k, anahtar_i, taban, olcek, birim, baslik):
+            sira = list(reversed(satir_t))
+            etiketler = [s["Parametre"] for s in sira]
+            kot = [(s[anahtar_k] if s[anahtar_k] is not None else np.nan) for s in sira]
+            iyi = [(s[anahtar_i] if s[anahtar_i] is not None else np.nan) for s in sira]
+            fig = go.Figure()
+            fig.add_trace(go.Bar(y=etiketler, x=[(k - taban) * olcek for k in kot], base=taban * olcek, orientation="h",
+                                 name="Kötümser bant", marker_color="#C0392B",
+                                 customdata=[s["Kötümser değer"] for s in sira],
+                                 hovertemplate="%{y}<br>Değer: %{customdata}<br>Sonuç: %{x:,.2f}<extra></extra>"))
+            fig.add_trace(go.Bar(y=etiketler, x=[(i - taban) * olcek for i in iyi], base=taban * olcek, orientation="h",
+                                 name="İyimser bant", marker_color="#27AE60",
+                                 customdata=[s["İyimser değer"] for s in sira],
+                                 hovertemplate="%{y}<br>Değer: %{customdata}<br>Sonuç: %{x:,.2f}<extra></extra>"))
+            fig.add_vline(x=taban * olcek, line_color="white", line_dash="dash",
+                          annotation_text=f"Baz: {taban * olcek:,.{2 if olcek == 100 else 0}f} {birim}")
+            fig.update_layout(barmode="overlay", title=baslik, xaxis_title=birim, height=420,
+                              margin=dict(t=45, b=10, l=10, r=10), legend=dict(orientation="h"))
+            return fig
+
+        with tt1:
+            st.plotly_chart(tornado_grafigi("NBD kötümser", "NBD iyimser", tor["taban_nbd"], 1.0, "€",
+                                            "NBD Tornado Diyagramı"), **GENIS)
+        with tt2:
+            if tor["taban_iko"] is not None:
+                st.plotly_chart(tornado_grafigi("İKO kötümser", "İKO iyimser", tor["taban_iko"], 100.0, "%",
+                                                "İKO Tornado Diyagramı"), **GENIS)
+                st.caption("Sermaye maliyeti İKO'yu değiştirmez; yalnızca karşılaştırma eşiğini kaydırır.")
+        st.markdown(tablo_html(pd.DataFrame([{
+            "Sıra": k + 1, "Parametre": s["Parametre"], "Kötümser Değer": s["Kötümser değer"], "İyimser Değer": s["İyimser değer"],
+            "NBD Kötümser (€)": f"{s['NBD kötümser']:,.0f}", "NBD İyimser (€)": f"{s['NBD iyimser']:,.0f}",
+            "NBD Salınımı (€)": f"{s['NBD salınımı']:,.0f}", "İKO Kötümser": fmt_iko(s["İKO kötümser"]),
+            "İKO İyimser": fmt_iko(s["İKO iyimser"]),
+        } for k, s in enumerate(satir_t)])), unsafe_allow_html=True)
+        en_etkili = satir_t[0]
+        st.info(
+            f"NBD'yi en çok etkileyen parametre **{en_etkili['Parametre']}** (salınım {para(en_etkili['NBD salınımı'])}). "
+            f"Bantların hiçbirinde NBD negatife düşmüyorsa yatırım tek yönlü belirsizliklere karşı dayanıklıdır; "
+            f"en düşük tek yönlü NBD: **{para(min(min(s['NBD kötümser'], s['NBD iyimser']) for s in satir_t))}**. "
+            f"Bant genişlikleri parametrik varsayımdır."
+        )
+
+        st.divider()
+        # --- MONTE CARLO ---
+        st.markdown("### 🎲 Korelasyonlu Monte Carlo Simülasyonu")
+        mc = aktif_mc()
+        mco = mc_ozet(mc)
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("Zarar Olasılığı P(NBD < 0)", f"%{mco['p_zarar'] * 100:.2f}")
+        k2.metric("NBD P10", para(mco["nbd_p10"]))
+        k3.metric("NBD P50 (medyan)", para(mco["nbd_p50"]))
+        k4.metric("NBD P90", para(mco["nbd_p90"]))
+        k5.metric("NBD ortalama ± std", f"{mco['nbd_ort']:,.0f} €", f"± {mco['nbd_std']:,.0f} €", delta_color="off")
+        st.caption(
+            f"N = {mc['n']:,} çekiliş, seed = {mc['seed']} (aynı ayarlarla sonuçlar birebir tekrarlanır). P10/P50/P90 burada "
+            f"dağılımın 10., 50. ve 90. yüzdeliklerini ifade eder (P10 kötümser, P90 iyimser). Enerji verim raporlarındaki "
+            f"aşılma olasılığı gösteriminde 10. yüzdelik 'P90' olarak anılır."
+        )
+
+        fig_h = go.Figure()
+        fig_h.add_trace(go.Histogram(x=mc["nbd"], nbinsx=60, marker_color="#2E86C1", name="NBD"))
+        for q, renk, ad in ((0.0, "red", "NBD = 0"), (mco["nbd_p10"], "orange", "P10"),
+                            (mco["nbd_p50"], "white", "P50"), (mco["nbd_p90"], "lightgreen", "P90")):
+            fig_h.add_vline(x=q, line_dash="dash", line_color=renk, annotation_text=ad)
+        fig_h.update_layout(title="NBD Olasılık Dağılımı", xaxis_title="NBD (€)", yaxis_title="Çekiliş sayısı",
+                            height=360, margin=dict(t=45, b=10, l=10, r=10), showlegend=False)
+        st.plotly_chart(fig_h, **GENIS)
+
+        c_a, c_b = st.columns(2)
+        with c_a:
+            st.markdown("**Yüzdelikler**")
+            st.markdown(tablo_html(pd.DataFrame([
+                {"Gösterge": "NBD (€)", "P10": f"{mco['nbd_p10']:,.0f}", "P50": f"{mco['nbd_p50']:,.0f}", "P90": f"{mco['nbd_p90']:,.0f}"},
+                {"Gösterge": "İKO", "P10": f"%{mco['iko_p10'] * 100:.2f}", "P50": f"%{mco['iko_p50'] * 100:.2f}", "P90": f"%{mco['iko_p90'] * 100:.2f}"},
+                {"Gösterge": "İskontolu geri ödeme (yıl)",
+                 "P10": fmt_gos(mco["gos_p10"] if mco["gos_p10"] <= PROJE_OMRU else None, 2),
+                 "P50": fmt_gos(mco["gos_p50"] if mco["gos_p50"] <= PROJE_OMRU else None, 2),
+                 "P90": fmt_gos(mco["gos_p90"] if mco["gos_p90"] <= PROJE_OMRU else None, 2)},
+            ])), unsafe_allow_html=True)
+            st.caption(f"Geri ödeme sütununda P10 en kısa, P90 en uzun süreyi gösterir. 25 yılda geri dönmeyen çekiliş payı: %{mco['p_gos_25'] * 100:.2f}.")
+        with c_b:
+            sp = mc["spearman"]
+            fig_sp = go.Figure(go.Bar(x=sp.values[::-1], y=list(sp.index[::-1]), orientation="h",
+                                      marker_color=["#27AE60" if v > 0 else "#C0392B" for v in sp.values[::-1]]))
+            fig_sp.update_layout(title="NBD ile Sıra Korelasyonu (Spearman)", xaxis_title="ρ_s", height=330,
+                                 margin=dict(t=45, b=10, l=10, r=10))
+            st.plotly_chart(fig_sp, **GENIS)
+
+        d = mc["dagilim"]
+        st.markdown("**Dağılım varsayımları** (sol paneldeki 'Risk analizi ayarları' bölümünden değiştirilebilir)")
+        st.markdown(tablo_html(pd.DataFrame([
+            {"Girdi": "CAPEX çarpanı", "Dağılım": f"PERT (min {d['capex_min']:.2f}, en olası 1,00, maks {d['capex_max']:.2f})"},
+            {"Girdi": "Özgül verim çarpanı", "Dağılım": f"Normal (1, σ = %{d['sigma_verim'] * 100:.1f}) — yıllar arası ışınım değişkenliği"},
+            {"Girdi": "OPEX çarpanı", "Dağılım": f"Normal (1, σ = %{d['sigma_opex'] * 100:.0f})"},
+            {"Girdi": "Alım süresi sonrası düşüş", "Dağılım": f"Üçgen (%{d['dusus_min'] * 100:.0f}, %{SURE_SONU_DUSUS * 100:.0f}, %{d['dusus_max'] * 100:.0f})"},
+            {"Girdi": "Öz tüketim ve satış tarifesi seviyesi", "Dağılım": f"Çok değişkenli normal (1, σ = %{d['sigma_tarife'] * 100:.0f}), ρ = {d['rho']:.2f} (Cholesky)"},
+            {"Girdi": "Öz tüketim ve satış tarifesi yıllık artışı", "Dağılım": f"Çok değişkenli normal (%{ENFLASYON * 100:.0f}, σ = {d['sigma_artis'] * 100:.1f} puan), ρ = {d['rho']:.2f}"},
+            {"Girdi": "Sermaye maliyeti ve PPA fiyatı", "Dağılım": "Sabit (karar parametresi / sözleşme koşulu)"},
+        ])), unsafe_allow_html=True)
+        st.caption(f"Gerçekleşen örneklem korelasyonu (tarife seviyeleri): {mc['gercek_rho']:.3f}.")
+
+        if mco["p_zarar"] < 0.05:
+            st.success(
+                f"**Risk Değerlendirmesi:** Tanımlanan belirsizlikler altında zarar olasılığı **%{mco['p_zarar'] * 100:.2f}** ile düşüktür. "
+                f"NBD çekilişlerin %80'inde **{para(mco['nbd_p10'])}** ile **{para(mco['nbd_p90'])}** arasındadır. "
+                f"Sonucu en çok belirleyen girdi **{mc['spearman'].index[0]}** olup tarife riskinin yönetimi (ör. uzun vadeli "
+                f"tarife senaryoları, öz tüketim payının artırılması) önceliklidir."
+            )
+        else:
+            st.warning(
+                f"**Risk Değerlendirmesi:** Zarar olasılığı **%{mco['p_zarar'] * 100:.1f}**'dir. NBD'nin %80 aralığı "
+                f"{para(mco['nbd_p10'])} – {para(mco['nbd_p90'])}. En etkili girdi: **{mc['spearman'].index[0]}**."
+            )
+
+# ==============================================================================
+# BÜTÇE KISITLI AŞAMALANDIRMA
+# ==============================================================================
+elif gorunum == "Bütçe Kısıtlı Aşamalandırma":
+    st.header("Bütçe Kısıtlı Aşamalandırma ve Bina Önceliklendirme")
+    st.markdown(
+        "Bu sayfa sol paneldeki bina seçiminden bağımsız olarak **11 uygun binanın tamamı** üzerinde çalışır; iş modeli, "
+        "sermaye maliyeti ve invertör yenileme varsayımları sol panelden alınır (BESS hariç)."
+    )
+    st.caption(model_ozeti_satiri())
+    sh = shapley_onbellek(*KOAL_ANAHTAR)
+    shapley_kwp = [sh["shapley"][i] / UYGUN_KWP[i] for i in range(len(UYGUN_BINALAR))]
+
+    # --- AHP-TOPSIS ---
+    st.markdown("### 🏗️ Bina Önceliklendirme (AHP ağırlıkları + TOPSIS)")
+    st.markdown(
+        f"Varsayılan ağırlıklar, aşağıdaki ikili karşılaştırma matrisinden temel özvektör yöntemiyle türetilmiştir "
+        f"(λ_maks = {AHP_LAMBDA:.4f}, tutarlılık oranı CR = **{AHP_CR:.4f}** < 0,10). Karar verici ağırlıkları kaydırıcılarla "
+        f"değiştirebilir; toplam otomatik olarak %100'e normalize edilir."
+    )
+    with st.expander("AHP ikili karşılaştırma matrisi"):
+        st.markdown(tablo_html(pd.DataFrame(np.round(AHP_KARSILASTIRMA, 3), columns=KRITERLER).assign(
+            **{"Kriter": KRITERLER, "AHP ağırlığı": [f"%{w * 100:.1f}" for w in AHP_W]})[["Kriter"] + KRITERLER + ["AHP ağırlığı"]]),
+            unsafe_allow_html=True)
+    wc = st.columns(4)
+    ham_w = [wc[j].slider(KRITERLER[j], 0, 100, int(round(AHP_W[j] * 100)), 1, key=f"w_{j}") for j in range(4)]
+    if sum(ham_w) == 0:
+        ham_w = [1, 1, 1, 1]
+    agirlik = np.array(ham_w, dtype=float) / sum(ham_w)
+    st.caption("Normalize ağırlıklar: " + " · ".join(f"{KRITERLER[j]} %{agirlik[j] * 100:.1f}" for j in range(4)))
+
+    st.markdown(
+        "**Nitel kriter puanları (1 = zayıf … 5 = çok iyi)** — çatı notlarına dayalı *uzman değerlendirmesiyle güncellenebilir "
+        "başlangıç skorlarıdır*; tablodaki hücreler düzenlenebilir. Ekonomik katkı sütunu modelden hesaplanır."
+    )
+    nitel_df = pd.DataFrame({
+        "Bina": UYGUN_BINALAR,
+        KRITERLER[0]: np.round(shapley_kwp, 1),
+        KRITERLER[1]: [NITEL_BASLANGIC[b][0] for b in UYGUN_BINALAR],
+        KRITERLER[2]: [NITEL_BASLANGIC[b][1] for b in UYGUN_BINALAR],
+        KRITERLER[3]: [NITEL_BASLANGIC[b][2] for b in UYGUN_BINALAR],
+    })
+    try:
+        nitel_ed = st.data_editor(
+            nitel_df, hide_index=True, disabled=["Bina", KRITERLER[0]], key="nitel_puanlar",
+            column_config={k: st.column_config.NumberColumn(k, min_value=1, max_value=5, step=1) for k in KRITERLER[1:]},
+            **GENIS
+        )
+    except ImportError:
+        # st.data_editor pyarrow gerektirir; pyarrow yüklenemeyen ortamlarda (ör. NumPy sürüm uyumsuzluğu)
+        # aynı puanlar sayı alanlarıyla düzenlenir. Yalnızca ImportError yakalanır; diğer hatalar gizlenmez.
+        st.warning(
+            "Etkileşimli tablo bu ortamda açılamadı (pyarrow yüklenemedi). Puanlar aşağıdaki alanlardan düzenlenebilir; "
+            "hesaplama aynıdır."
+        )
+        nitel_ed = nitel_df.copy()
+        with st.expander("Nitel kriter puanlarını düzenle", expanded=True):
+            oranlar = [3, 2, 2, 2]
+            baslik = st.columns(oranlar)
+            baslik[0].markdown("**Bina**")
+            for j in range(1, 4):
+                baslik[j].markdown(f"**{KRITERLER[j]}**")
+            for i, b in enumerate(UYGUN_BINALAR):
+                sutun = st.columns(oranlar)
+                sutun[0].markdown(f"{b}  \n<small>Ekonomik katkı: {nitel_df.loc[i, KRITERLER[0]]:,.1f} €/kWp</small>",
+                                  unsafe_allow_html=True)
+                for j in range(1, 4):
+                    nitel_ed.loc[i, KRITERLER[j]] = sutun[j].number_input(
+                        KRITERLER[j], min_value=1, max_value=5, value=int(nitel_df.loc[i, KRITERLER[j]]), step=1,
+                        key=f"nitel_{i}_{j}", label_visibility="collapsed"
+                    )
+        st.markdown(tablo_html(nitel_ed), unsafe_allow_html=True)
+    X = nitel_ed[KRITERLER].to_numpy(dtype=float)
+    if X[:, 0].min() <= 0:  # TOPSIS vektör normalizasyonu pozitif değer gerektirir: ekonomik sütun öteleme ile pozitifleştirilir
+        X[:, 0] = X[:, 0] - X[:, 0].min() + 1.0
+    C = topsis(X, agirlik)
+    top_df = pd.DataFrame({"Bina": UYGUN_BINALAR, "TOPSIS yakınlık katsayısı (C)": C, "kWp": UYGUN_KWP,
+                           "Shapley (€)": sh["shapley"]}).sort_values("TOPSIS yakınlık katsayısı (C)", ascending=False)
+    top_df.insert(0, "Sıra", range(1, len(top_df) + 1))
+    tc1, tc2 = st.columns([3, 2])
+    with tc1:
+        st.markdown(tablo_html(top_df.assign(**{
+            "TOPSIS yakınlık katsayısı (C)": top_df["TOPSIS yakınlık katsayısı (C)"].map(lambda v: f"{v:.4f}"),
+            "kWp": top_df["kWp"].map(lambda v: f"{v:.2f}"), "Shapley (€)": top_df["Shapley (€)"].map(lambda v: f"{v:,.0f}")})),
+            unsafe_allow_html=True)
+    with tc2:
+        fig_tp = go.Figure(go.Bar(x=top_df["TOPSIS yakınlık katsayısı (C)"][::-1], y=top_df["Bina"][::-1], orientation="h",
+                                  marker_color="#8E44AD"))
+        fig_tp.update_layout(title="TOPSIS Sıralaması", xaxis_title="C (0–1)", height=380, margin=dict(t=45, b=10, l=10, r=10))
+        st.plotly_chart(fig_tp, **GENIS)
+
+    st.divider()
+    # --- 0-1 SERMAYE TAYINLAMASI ---
+    st.markdown("### 💶 1. Faz Bütçe Optimizasyonu (0-1 Sermaye Tayınlaması)")
+    amac_secim = st.radio(
+        "Amaç fonksiyonu:",
+        ("NBD'yi en büyükle", "Bileşik skor: λ·NBD + (1 − λ)·TOPSIS ağırlıklı kapasite"), horizontal=True
+    )
+    amac = "nbd" if amac_secim.startswith("NBD") else "bilesik"
+    lam = st.slider("λ (NBD ağırlığı)", 0.0, 1.0, 0.7, 0.05, disabled=(amac == "nbd"))
+    st.markdown(
+        f"Kısıt: CAPEX(S) ≤ **{para(faz1_butce)}** (sol panel, 'Aşamalandırma ayarları'). Sabit proje maliyetleri ve invertör "
+        f"seçimi her bina kümesi için yeniden kurulduğundan maliyet toplamsal değildir; bu nedenle 2.047 kümenin tamamı taranarak "
+        f"kesin optimum bulunur."
+    )
+    koal, faz = faz_onerisi(faz1_butce, amac=amac, topsis_c=C, lam=lam)
+    _, faz_nbd = faz_onerisi(faz1_butce, amac="nbd")
+    if faz is None:
+        st.error("Seçilen bütçe hiçbir binanın tek başına kurulumuna yetmemektedir.")
+    else:
+        f1_bina = maske_binalar(faz["maske"], UYGUN_BINALAR)
+        f2_bina = [b for b in UYGUN_BINALAR if b not in f1_bina]
+        r_f1 = simulasyon_hesapla(faz["kwp"], sum(tum_binalar[b]["panel"] for b in f1_bina), bess_kwh=0.0, **ORTAK)
+        v_tam = float(koal["nbd"][(1 << len(UYGUN_BINALAR)) - 1])
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("1. Faz CAPEX", para(faz["capex"]), f"Bütçe kullanımı %{faz['capex'] / faz1_butce * 100:.1f}", delta_color="off")
+        m2.metric("1. Faz NBD", para(faz["nbd"]))
+        m3.metric("1. Faz İKO", fmt_iko(r_f1["ivo"]))
+        m4.metric("1. Faz Kurulu Güç", f"{faz['kwp']:,.1f} kWp", f"{len(f1_bina)} bina", delta_color="off")
+        m5.metric("Tam Kampüs NBD", para(v_tam), f"1. Faz payı %{faz['nbd'] / v_tam * 100:.1f}" if v_tam else None, delta_color="off")
+        fc1, fc2 = st.columns(2)
+        fc1.success("**1. Faz binaları:** " + ", ".join(f1_bina))
+        fc2.info("**2. Faz binaları:** " + (", ".join(f2_bina) if f2_bina else "—"))
+        st.caption(
+            f"2. Fazın tam kampüse tamamlanmasıyla eklenecek NBD (eşzamanlı kurulum varsayımıyla): "
+            f"{para(v_tam - faz['nbd'])}. 2. Faz ertelenirse ek sabit maliyetler ve zamanlama farkı bu değeri değiştirir."
+        )
+        if amac == "bilesik" and faz_nbd is not None:
+            st.markdown(tablo_html(pd.DataFrame([
+                {"Amaç": "Yalnızca NBD", "1. Faz binaları": ", ".join(maske_binalar(faz_nbd["maske"], UYGUN_BINALAR)),
+                 "CAPEX (€)": f"{faz_nbd['capex']:,.0f}", "NBD (€)": f"{faz_nbd['nbd']:,.0f}"},
+                {"Amaç": f"Bileşik (λ = {lam:.2f})", "1. Faz binaları": ", ".join(f1_bina),
+                 "CAPEX (€)": f"{faz['capex']:,.0f}", "NBD (€)": f"{faz['nbd']:,.0f}"},
+                {"Amaç": "Mühendislik önceliklerinin NBD maliyeti", "1. Faz binaları": "",
+                 "CAPEX (€)": "", "NBD (€)": f"{faz['nbd'] - faz_nbd['nbd']:+,.0f}"},
+            ])), unsafe_allow_html=True)
+
+        ex, ey, _ = etkin_sinir(koal)
+        fig_es = go.Figure()
+        fig_es.add_trace(go.Scatter(x=koal["capex"][1:] / 1000.0, y=koal["nbd"][1:] / 1000.0, mode="markers",
+                                    marker=dict(size=4, color="rgba(160,160,160,0.45)"), name="Tüm bina kümeleri (2.047)"))
+        fig_es.add_trace(go.Scatter(x=np.array(ex) / 1000.0, y=np.array(ey) / 1000.0, mode="lines",
+                                    line=dict(color="#F39C12", width=3), name="Etkin sınır"))
+        fig_es.add_trace(go.Scatter(x=[faz["capex"] / 1000.0], y=[faz["nbd"] / 1000.0], mode="markers",
+                                    marker=dict(size=16, color="#E74C3C", symbol="star"), name="Seçilen 1. Faz"))
+        fig_es.add_vline(x=faz1_butce / 1000.0, line_dash="dash", line_color="red", annotation_text="Bütçe")
+        fig_es.update_layout(title="Bütçe – NBD Etkin Sınırı", xaxis_title="CAPEX (k€)", yaxis_title="NBD (k€)",
+                             height=420, margin=dict(t=45, b=10, l=10, r=10), legend=dict(orientation="h"))
+        st.plotly_chart(fig_es, **GENIS)
+        st.caption(
+            "Etkin sınır, her bütçe düzeyinde ulaşılabilecek en yüksek NBD'yi gösterir. Binaların Shapley €/kWp değerleri birbirine "
+            "yakın olduğundan NBD odaklı çözüm bütçeyi en fazla dolduran kümeye yönelir; bileşik skor, mühendislik önceliklerini "
+            "(statik, erişim, gölgelenme) ekonomik katkıyla birlikte yansıtır."
+        )
+
+# ==============================================================================
+# MODEL DOĞRULAMA (PVsyst VC2 MUTABAKATI)
+# ==============================================================================
+elif gorunum == "Model Doğrulama (PVsyst VC2 Mutabakatı)":
+    st.header("Model Doğrulama: PVsyst VC2 Mutabakatı")
+    st.markdown(
+        "Karar destek modeli, PVsyst VC2 raporunun girdileriyle (tam kampüs, 11 bina, BESS yok, kamu modeli, %7,50 iskonto, "
+        "VC2 invertör yenileme girdisi) çalıştırıldığında raporun finansal sonuçlarını yeniden üretir. Aşağıdaki karşılaştırma "
+        "sol paneldeki seçimlerden bağımsızdır."
+    )
+    taban = dict(kwp=CAP_FULL, panels=PANEL_FULL, bess_kwh=0.0, iskonto=0.075, vergi_orani=0.0, is_modeli="kamu")
+    r_mut = simulasyon_hesapla(inv_yenileme_modu="pvsyst", **taban)
+    r_gb = simulasyon_hesapla(inv_yenileme_modu="gercek", **taban)
+    pv = PVSYST_VC2_OZET
+
+    def m_deg(r):
+        return {
+            "CAPEX (€)": r["capex_toplam"], "1. Yıl OPEX (€)": r["opex_y1"],
+            "Ortalama OPEX, enflasyonsuz (€/yıl)": r["opex_y1"] + (r["capex_inv_ekipman"] / 12.0 * 2 / 25.0 if r["inv_yenileme_modu"] == "pvsyst" else 0.0),
+            "Ortalama OPEX, enflasyonlu (€/yıl)": r["ort_opex_enf"],
+            "NBD (€)": r["nbd"], "İKO (%)": r["ivo"] * 100.0, "Geri Ödeme Süresi (yıl)": r["gos_isk"],
+            "Yatırımın Geri Dönüşü (%)": r["roi"], "Yıllık Üretim (kWh)": r["uretim_y1"],
+            "Öz Tüketim E_Solar (kWh)": r["esolar_y1"], "Şebekeye Satış E_Grid (kWh)": r["egrid_y1"],
+            "LCOE (€/kWh)": r["lcoe"],
+        }
+    mm, gg = m_deg(r_mut), m_deg(r_gb)
+    satirlar_m = []
+    for anahtar, pv_deger in pv.items():
+        hassas = 4 if "LCOE" in anahtar else 2
+        satirlar_m.append({
+            "Gösterge": anahtar, "PVsyst VC2 Raporu": f"{pv_deger:,.{hassas}f}",
+            "KDS — Mutabakat Modu": f"{mm[anahtar]:,.{hassas}f}", "Fark (Mutabakat − VC2)": f"{mm[anahtar] - pv_deger:+,.{hassas}f}",
+            "KDS — Gerçekçi Baz": f"{gg[anahtar]:,.{hassas}f}", "Fark (Gerçekçi − VC2)": f"{gg[anahtar] - pv_deger:+,.{hassas}f}",
+        })
+    st.markdown("#### Özet Göstergeler")
+    st.markdown(tablo_html(pd.DataFrame(satirlar_m)), unsafe_allow_html=True)
+    st.caption(
+        "Raporda yuvarlanmış yayımlanan değerler (İKO, geri ödeme, LCOE) yuvarlama düzeyinde karşılaştırılmalıdır. "
+        "PVsyst LCOE değeri (0,0579 €/kWh) farklı bir tanımla hesaplanmaktadır; KDS LCOE'si iskontolu toplam maliyetin "
+        "iskontolu toplam üretime oranıdır."
+    )
+
+    st.markdown("#### Yıllık Nakit Akışı Mutabakatı (Mutabakat Modu)")
+    tb = r_mut["tablo"]
+    yil_sat = []
+    maks_fark = 0.0
+    for yil, (p_satis, p_opex, p_tas, p_bir) in PVSYST_VC2_YILLIK.items():
+        row = tb.iloc[yil]
+        farklar = [row["Elektrik Satışı"] - p_satis, row["İşletme Gideri"] - p_opex,
+                   row["Öz Tüketim Tasarrufu"] - p_tas, row["Birikmiş İskontolu Kâr"] - p_bir]
+        maks_fark = max(maks_fark, max(abs(f) for f in farklar))
+        yil_sat.append({
+            "Yıl": yil, "Satış — VC2": f"{p_satis:,}", "Satış — KDS": f"{row['Elektrik Satışı']:,.0f}",
+            "OPEX — VC2": f"{p_opex:,}", "OPEX — KDS": f"{row['İşletme Gideri']:,.0f}",
+            "Tasarruf — VC2": f"{p_tas:,}", "Tasarruf — KDS": f"{row['Öz Tüketim Tasarrufu']:,.0f}",
+            "Birikmiş Kâr — VC2": f"{p_bir:,}", "Birikmiş Kâr — KDS": f"{row['Birikmiş İskontolu Kâr']:,.0f}",
+        })
+    st.markdown(tablo_html(pd.DataFrame(yil_sat)), unsafe_allow_html=True)
+    st.success(f"25 yıl × 4 kalemde en büyük mutlak fark: **{maks_fark:,.2f} €** (VC2 tablosu tam sayıya yuvarlanmıştır).")
+
+    st.markdown("#### Gerçekçi Baz Senaryonun VC2'den Farkı")
+    st.markdown(
+        f"- VC2 girdisinde invertör yenilemesi 12. ve 25. yılda **{r_mut['capex_inv_ekipman'] / 12.0:,.2f} €** (ekipman bedeli / 12) "
+        f"olarak tanımlanmıştır; 25 yılda toplam **{r_mut['capex_inv_ekipman'] / 6.0:,.0f} €** (enflasyonsuz) yenileme harcaması öngörülür.\n"
+        f"- Gerçekçi baz senaryoda 12. yılda ekipman ve kurulum bedeli (**{r_gb['capex_inv_ekipman'] + r_gb['capex_inv_kurulum']:,.0f} €**, "
+        f"enflasyonla {r_gb['toplam_yenileme']:,.0f} €) yeniden yatırım olarak harcanır; 25. yılda yenileme yapılmaz.\n"
+        f"- Sonuç: NBD **{r_mut['nbd']:,.0f} € → {r_gb['nbd']:,.0f} €** ({r_gb['nbd'] - r_mut['nbd']:+,.0f} €), "
+        f"İKO **{fmt_iko(r_mut['ivo'])} → {fmt_iko(r_gb['ivo'])}**, LCOE **{r_mut['lcoe']:.4f} → {r_gb['lcoe']:.4f} €/kWh**."
+    )
+
+# ==============================================================================
+# 4. PVSYST: SİSTEM ÖZETİ
 # ==============================================================================
 elif gorunum == "PVsyst: Sistem Özeti":
-    st.title("PVsyst Raporu: Sistem ve Meteoroloji Özeti (V8.1.8 — VC2)")
-
+    st.header("PVsyst Raporu: Sistem ve Meteoroloji Özeti (V8.1.8 — VC2)")
     if res is None:
-        st.warning("Lütfen sol menüden en az 1 uygun bina seçin.")
+        st.warning("Lütfen sol menüden en az bir uygun bina seçin.")
     else:
-        st.success(f"Aktif Senaryo: {len(gecerli_bina_isimleri)} Bina | Toplam {gecerli_kapasite:,.2f} kWp Kurulu Güç")
-
-        st.markdown("### 1. Coğrafi Konum, Proje Ayarları ve Ufuk Tanımlaması")
+        st.success(f"Aktif senaryo: {len(gecerli_bina_isimleri)} bina | Toplam {gecerli_kapasite:,.2f} kWp kurulu güç")
+        st.markdown("### Coğrafi Konum, Proje Ayarları ve Ufuk")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Enlem", "39.9198 °K")
         c2.metric("Boylam", "41.2401 °D")
         c3.metric("Rakım", "1810 m")
         c4.metric("Saat Dilimi", "UTC+3")
-        st.info("**Hava Durumu Verileri:** Meteonorm 9.0 dll, Sat=%100 - Sentetik (Erzurum Dadaşköy)")
-        st.markdown("**Ufuk Verisi:** PVGIS web sitesi API'sinden alınmıştır. Ortalama yükseklik 2.5°, Albedo faktörü 0.79, Difüz faktör 0.99.")
+        st.info("**Meteoroloji verisi:** Meteonorm 9.0, %100 uydu destekli sentetik saatlik seri (Erzurum Dadaşköy).")
+        st.markdown("**Ufuk:** PVGIS API. Ortalama yükseklik 2,5°, albedo faktörü 0,79, difüz faktör 0,99.")
 
-        st.markdown("### 2. Kolektör Alanının Özellikleri ve Sistem Özeti")
+        st.markdown("### Kolektör Alanı ve Sistem Özeti")
         s1, s2, s3, s4, s5 = st.columns(5)
         s1.metric("Toplam Nominal Güç", f"{gecerli_kapasite:,.2f} kWp")
-        s2.metric("Panel Sayısı", f"{toplam_panel:,} Adet")
-        s3.metric("İnvertör Sayısı", f"{inv_sayisi} Adet")
-        s4.metric("Performans Oranı (PR)", "%84.68")
-        s5.metric("Üretilebilir Enerji", "1.616 kWh/kWp/yıl")
+        s2.metric("Panel Sayısı", f"{toplam_panel:,} adet")
+        s3.metric("İnvertör", f"{inv_sayisi} adet", res["inv_dagilim"])
+        s4.metric("Performans Oranı (PR)", "%84,68")
+        s5.metric("Özgül Üretim", f"{OZGUL_VERIM:,.0f} kWh/kWp/yıl")
 
-        st.markdown("### 3. Bilanço ve Genel Sonuçlar (Aylık — PVsyst VC2)")
-        esolar_oran = res["esolar_y1"] / ESOLAR_FULL if ESOLAR_FULL > 0 else 0.0
-        egrid_oran = res["egrid_y1"] / EGRID_FULL if EGRID_FULL > 0 else 0.0
-
+        st.markdown("### Aylık Bilanço (PVsyst VC2, seçili kapasiteye ölçeklenmiş)")
+        esolar_oran = res["esolar_y1"] / ESOLAR_FULL
+        egrid_oran = res["egrid_y1"] / EGRID_FULL
         ay_esolar = [82.945, 85.642, 108.783, 107.012, 125.018, 122.076, 127.576, 130.766, 107.664, 106.718, 90.132, 66.292, 1260.624]
         ay_egrid = [69.662, 111.692, 206.846, 228.701, 264.300, 315.245, 320.956, 288.086, 247.368, 159.459, 83.568, 61.479, 2357.363]
-
-        bilanco_data = {
+        bilanco = {
             "Ay": ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara", "Yıl"],
             "GlobHor (kWh/m²)": [70.3, 91.8, 147.7, 164.5, 198.8, 229.5, 236.7, 213.9, 170.4, 120.4, 75.9, 58.4, 1778.2],
             "T_Amb (°C)": [-10.44, -8.04, -0.45, 5.65, 10.55, 15.05, 19.25, 19.75, 14.65, 8.25, 0.25, -7.24, 5.68],
             "GlobInc (kWh/m²)": [84.9, 107.3, 163.7, 173.1, 202.5, 230.5, 239.6, 222.4, 185.4, 136.8, 90.9, 71.9, 1908.8],
-            "E_Solar (Öz Tük. - MWh)": [round(x * esolar_oran, 1) for x in ay_esolar],
-            "E_Grid (Şebeke - MWh)": [round(x * egrid_oran, 1) for x in ay_egrid],
+            "E_Solar (öz tüketim, MWh)": [round(x * esolar_oran, 1) for x in ay_esolar],
+            "E_Grid (şebekeye, MWh)": [round(x * egrid_oran, 1) for x in ay_egrid],
         }
-        st.markdown(pd.DataFrame(bilanco_data).to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+        st.markdown(tablo_html(pd.DataFrame(bilanco)), unsafe_allow_html=True)
 
-        st.markdown("### 4. Optik Faktörler (Transpozisyon, IAM, Gölgelemeler)")
-        optik_data = {
+        st.markdown("### Optik Faktörler (Transpozisyon, IAM, Gölgeleme)")
+        optik = {
             "Ay": ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara", "Yıl"],
-            "FTransp (oran)": [1.208, 1.169, 1.108, 1.052, 1.018, 1.004, 1.012, 1.040, 1.088, 1.137, 1.198, 1.232, 1.073],
-            "FIAMShd (oran)": [0.818, 0.840, 0.913, 0.951, 0.965, 0.967, 0.968, 0.968, 0.963, 0.939, 0.892, 0.818, 0.935]
+            "FTransp": [1.208, 1.169, 1.108, 1.052, 1.018, 1.004, 1.012, 1.040, 1.088, 1.137, 1.198, 1.232, 1.073],
+            "FIAMShd": [0.818, 0.840, 0.913, 0.951, 0.965, 0.967, 0.968, 0.968, 0.963, 0.939, 0.892, 0.818, 0.935]
         }
-        st.markdown(pd.DataFrame(optik_data).to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+        st.markdown(tablo_html(pd.DataFrame(optik)), unsafe_allow_html=True)
 
-        st.markdown("### 5. Sistem Kayıpları, Diyagramlar ve Tek Hat Şeması")
+        st.markdown("### Sistem Kayıpları, Diyagramlar ve Tek Hat Şeması")
         col_img1, col_img2 = st.columns(2)
         with col_img1:
             if os.path.exists("kayiplar.png"):
-                st.image("kayiplar.png", caption="Kayıplar Diyagramı", use_container_width=True)
+                st.image("kayiplar.png", caption="Kayıplar diyagramı", **GENIS)
             if os.path.exists("cikis.png"):
-                st.image("cikis.png", caption="Günlük Çıkış Dağılımı", use_container_width=True)
+                st.image("cikis.png", caption="Günlük çıkış dağılımı", **GENIS)
         with col_img2:
             if os.path.exists("izo.png"):
-                st.image("izo.png", caption="İzo Gölgeleme Diyagramı", use_container_width=True)
+                st.image("izo.png", caption="İzo gölgeleme diyagramı", **GENIS)
             if os.path.exists("tekhat.png"):
-                st.image("tekhat.png", caption="Tek Hat Şeması", use_container_width=True)
-
+                st.image("tekhat.png", caption="Tek hat şeması", **GENIS)
         st.info(
-            "**Teknik Performans Değerlendirmesi:** Erzurum'un 1.810 m rakımı ve düşük yıllık ortalama ortam sıcaklığı (5,68 °C), "
-            "PV modüllerindeki ısıl kayıpları sınırlandırarak %84,68 gibi yüksek bir Performans Oranı (PR) ve 1.616 kWh/kWp/yıl "
-            "özgül üretim verimi elde edilmesini sağlamaktadır."
+            "**Teknik performans:** Erzurum'un 1.810 m rakımı ve düşük yıllık ortalama ortam sıcaklığı (5,68 °C), modüllerdeki "
+            "ısıl kayıpları sınırlandırarak %84,68 Performans Oranı ve 1.616 kWh/kWp/yıl özgül üretim sağlamaktadır."
         )
 
 # ==============================================================================
-# 4. PVSYST: FİNANSAL RAPOR SAYFASI (VC2 VERİLERİYLE GÜNCELLENDİ)
+# 5. PVSYST: FİNANSAL RAPOR
 # ==============================================================================
 elif gorunum == "PVsyst: Finansal Rapor":
-    st.title("PVsyst Raporu: Finansal Analiz (V8.1.8 — VC2)")
-
+    st.header("PVsyst Raporu: Finansal Analiz (V8.1.8 — VC2)")
     if res is None:
-        st.warning("Lütfen sol menüden en az 1 uygun bina seçin.")
+        st.warning("Lütfen sol menüden en az bir uygun bina seçin.")
     else:
-        st.markdown("### Kurulum Maliyetleri (CAPEX) — %100 Amortismana Tabi (10 Yıl VUK)")
+        st.caption(model_ozeti_satiri())
+        st.markdown("### Kurulum Maliyetleri (CAPEX)")
         col_c1, col_c2 = st.columns(2)
         with col_c1:
-            st.markdown(f"- **PV Modül (120 €/ad):** {res['capex_modul']:,.2f} EUR ({toplam_panel:,} Adet)")
-            st.markdown(f"- **Panel Sehpaları (41,50 €/ad):** {res['capex_sehpa']:,.2f} EUR")
-            st.markdown(f"- **İnvertör (5.500 €/ad):** {res['capex_inv_ekipman']:,.2f} EUR ({inv_sayisi} Adet)")
-            st.markdown(f"- **Diğer Parçalar & BOS (Donatı/Kablo/SCADA):** {res['capex_bos_deg'] + res['capex_izleme_olcum']:,.2f} EUR")
+            st.markdown(f"- **PV modül (120 €/adet):** {res['capex_modul']:,.2f} € ({toplam_panel:,} adet)")
+            st.markdown(f"- **Panel sehpaları (41,50 €/adet):** {res['capex_sehpa']:,.2f} €")
+            st.markdown(f"- **İnvertör ({res['inv_dagilim']}):** {res['capex_inv_ekipman']:,.2f} €")
+            st.markdown(f"- **Diğer parçalar ve BOS (donatı, kablo, izleme):** {res['capex_bos_deg'] + res['capex_izleme_olcum']:,.2f} €")
         with col_c2:
-            st.markdown(f"- **Kurulum, Sevkiyat & Ayarlar:** {res['capex_modul_kurulum'] + res['capex_inv_kurulum'] + res['capex_sevkiyat_ayar']:,.2f} EUR")
-            st.markdown(f"- **Şebeke Bağlantısı (Trafo/Köşk):** {res['capex_sebeke']:,.2f} EUR")
-            st.markdown(f"- **Arazi Hazırlığı, Etüt ve Sigorta:** {res['capex_arazi_haz'] + res['capex_etut'] + res['capex_sigorta_kur']:,.2f} EUR")
+            st.markdown(f"- **Kurulum, sevkiyat ve ayarlar:** {res['capex_modul_kurulum'] + res['capex_inv_kurulum'] + res['capex_sevkiyat_ayar']:,.2f} €")
+            st.markdown(f"- **Şebeke bağlantısı:** {res['capex_sebeke']:,.2f} €")
+            st.markdown(f"- **Çatı hazırlığı / iskele / statik düzenleme:** {res['capex_cati_haz']:,.2f} € "
+                        f"(VC2 raporunda 'Arazi hazırlığı' kalemi)")
+            st.markdown(f"- **Etüt, analiz ve kurulum sigortası:** {res['capex_etut'] + res['capex_sigorta_kur']:,.2f} €")
             if bess_kapasite > 0:
-                st.markdown(f"- **Batarya Depolama (BESS — {bess_kapasite:,} kWh):** {res['capex_bess']:,.2f} EUR")
-            st.success(f"**TOPLAM CAPEX:** {res['capex_toplam']:,.2f} EUR (Özgül Yatırım: {res['ozgul_capex']:.2f} EUR/Wp)")
+                st.markdown(f"- **Batarya depolama ({bess_kapasite:,} kWh):** {res['capex_bess']:,.2f} €")
+            st.success(f"**TOPLAM CAPEX:** {res['capex_toplam']:,.2f} € (özgül yatırım {res['ozgul_capex']:.2f} €/Wp)")
 
-        st.markdown("### İşletme Maliyetleri (OPEX) ve Tarife Parametreleri")
+        yil11 = TARIFE_SATIS_Y1 * ((1 + ENFLASYON) ** (ALIM_SURESI - 1)) * (1 - SURE_SONU_DUSUS)
+        st.markdown("### İşletme Maliyetleri ve Tarife Varsayımları")
         col_o1, col_o2 = st.columns(2)
         with col_o1:
-            st.markdown(f"- **1. Yıl Baz OPEX (Bakım/SCADA/Temizlik/Sigorta/İdari):** {res['opex_y1']:,.2f} EUR/Yıl")
-            st.markdown(f"- **25 Yıl Enflasyonlu Ortalama OPEX:** {res['ort_opex_enf']:,.2f} EUR/Yıl")
-            st.markdown(f"- **İnvertör Yenileme Modu:** {inv_mod_secim}")
+            st.markdown(f"- **1. yıl OPEX (bakım, izleme, temizlik, sigorta, idari):** {res['opex_y1']:,.2f} €/yıl")
+            st.markdown(f"- **25 yıl enflasyonlu ortalama OPEX:** {res['ort_opex_enf']:,.2f} €/yıl")
+            st.markdown(f"- **25 yılda yenileme yatırımı:** {res['toplam_yenileme']:,.2f} €")
+            st.markdown(f"- **İnvertör yenileme modeli:** {inv_mod_secim}")
         with col_o2:
-            st.markdown("- **Şebekeye Satış Tarifesi (1–10. Yıl YEKDEM):** 0.04720 EUR/kWh (+%2/yıl)")
-            st.markdown("- **11–25. Yıl PTF Düşüşü:** -%37.0 (yaklaşık 0.0297 EUR/kWh)")
-            st.markdown("- **Öz Tüketim Tasarrufu Tarifesi:** 0.12000 EUR/kWh (+%2/yıl)")
-            st.markdown(f"- **İskonto:** %{iskonto_yuzde:.2f} | **Vergi:** %{vergi_yuzde} | **Amortisman:** 10 Yıl ({amort_secim})")
+            st.markdown(f"- **İhtiyaç fazlası satış bedeli (ilk {ALIM_SURESI} yıl, lisanssız üretim mevzuatı):** "
+                        f"{TARIFE_SATIS_Y1:.5f} €/kWh, yıllık +%{ENFLASYON * 100:.0f}")
+            st.markdown(f"- **Alım süresi sonrası:** %{SURE_SONU_DUSUS * 100:.0f} düşüş; 11. yıl ≈ {yil11:.4f} €/kWh, "
+                        f"sonrasında nominal sabit (yalnızca bozunum)")
+            st.markdown(f"- **Öz tüketim birim değeri:** {TARIFE_OZTUK_Y1:.5f} €/kWh, yıllık +%{ENFLASYON * 100:.0f}")
+            st.markdown(f"- **Sermaye maliyeti:** %{iskonto_yuzde:.2f} | **Vergi:** %{vergi_yuzde} | **Amortisman:** 10 yıl ({amort_secim})")
 
         st.divider()
-
-        st.markdown("### 📈 Detaylı Ekonomik Sonuçlar (EUR) — 25 Yıllık Nakit Akışı")
-        df_fin = res["tablo"][[
-            "Yıl", "Elektrik Satışı", "Öz Kaynak", "İşletme Gideri",
-            "Amortisman Payı", "Vergiye Tabi Gelir", "Vergiler",
-            "Net Kâr", "Öz Tüketim Tasarrufu", "Birikmiş İskontolu Kâr", "% İtfa"
-        ]].copy()
-        df_fin_html = df_fin.copy()
-        for col in df_fin_html.columns:
+        st.markdown("### 📈 25 Yıllık Ekonomik Sonuçlar (€)")
+        kolonlar = ["Yıl", "Elektrik Satışı", "Öz Kaynak", "İşletme Gideri", "Yenileme Yatırımı", "Amortisman Payı",
+                    "Vergiye Tabi Gelir", "Vergiler", "Net Kâr", "Öz Tüketim Tasarrufu", "Birikmiş İskontolu Kâr", "% İtfa"]
+        if is_modeli == "esco":
+            kolonlar.insert(2, "PPA Geliri")
+        df_fin = res["tablo"][kolonlar].copy()
+        for col in df_fin.columns:
             if col == "Yıl":
-                df_fin_html[col] = df_fin_html[col].astype(int).astype(str)
+                df_fin[col] = df_fin[col].astype(int).astype(str)
             elif col == "% İtfa":
-                df_fin_html[col] = df_fin_html[col].apply(lambda x: f"% {x:.1f}")
+                df_fin[col] = df_fin[col].apply(lambda x: f"% {x:.1f}")
             else:
-                df_fin_html[col] = df_fin_html[col].apply(lambda x: f"{x:,.0f}")
-        st.markdown(df_fin_html.to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+                df_fin[col] = df_fin[col].apply(lambda x: f"{x:,.0f}")
+        st.markdown(tablo_html(df_fin), unsafe_allow_html=True)
+        st.caption("Net Kâr = satış geliri − işletme gideri − vergi (PVsyst tanımı; öz tüketim tasarrufu ayrı sütundadır). "
+                   "Kamu modelinde vergiye tabi gelir oluşmaz.")
 
 # ==============================================================================
-# 5. PVSYST: KARBON BİLANÇOSU SAYFASI (VC2 VERİLERİYLE GÜNCELLENDİ)
+# 6. PVSYST: KARBON BİLANÇOSU
 # ==============================================================================
 elif gorunum == "PVsyst: Karbon Bilançosu":
-    st.title("PVsyst Raporu: CO₂ Emisyon Bilançosu (V8.1.8 — VC2)")
-
+    st.header("PVsyst Raporu: CO₂ Emisyon Bilançosu (V8.1.8 — VC2)")
     if res is None:
-        st.warning("Lütfen sol menüden en az 1 uygun bina seçin.")
+        st.warning("Lütfen sol menüden en az bir uygun bina seçin.")
     else:
-        brut_onlenen = 44229.9 * oran
-        modul_lce = gecerli_kapasite * 1.713
-        sehpa_kg = 120000.0 * oran
-        sehpa_lce = (sehpa_kg * 3.26) / 1000.0
-        inv_lce = (inv_sayisi * 323.0) / 1000.0
-        bess_lce = bess_kapasite * 0.085
-        toplam_lce = modul_lce + sehpa_lce + inv_lce + bess_lce
-        net_onlenen = (37940.922 * oran) - bess_lce
-        yillik_onlenen = (res["uretim_y1"] * 0.489) / 1000.0
-        cpbt = toplam_lce / yillik_onlenen if yillik_onlenen > 0 else 0.0
-
-        st.markdown("Sistem Ömrü (25 Yıl) Boyunca Karbon Geri Ödeme ve Net Azaltım (IEA Türkiye: `489 gCO₂/kWh`)")
+        kb = karbon_bilancosu(res, bess_kapasite)
+        st.markdown(f"Sistem ömrü (25 yıl) boyunca karbon bilançosu; şebeke emisyon faktörü {SEBEKE_EMISYON * 1000:.0f} gCO₂/kWh "
+                    f"(IEA, Türkiye), yıllık %{BOZUNUM * 100:.1f} modül bozunumu dahil.")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Brüt Önlenen Emisyon", f"{brut_onlenen:,.1f} tCO₂")
-        c2.metric("Sistem Gömülü Karbonu (LCE)", f"{toplam_lce:,.2f} tCO₂")
-        c3.metric("Net Önlenen CO₂ (25 Yıl)", f"{net_onlenen:,.1f} tCO₂")
-        c4.metric("Karbon Geri Ödeme Süresi", f"{cpbt:.2f} Yıl")
+        c1.metric("Brüt Önlenen Emisyon (bozunumlu)", f"{kb['brut_onlenen']:,.1f} tCO₂")
+        c2.metric("Sistem Gömülü Karbonu (LCE)", f"{kb['toplam_lce']:,.1f} tCO₂")
+        c3.metric("Net Önlenen CO₂ = Brüt − LCE", f"{kb['net_onlenen']:,.1f} tCO₂")
+        c4.metric("Karbon Geri Ödeme Süresi", f"{kb['cpbt']:.2f} yıl")
 
         yillar_co2 = list(range(0, 26))
-        co2_bilanco = [-toplam_lce]
-        birikimli_co2 = -toplam_lce
-        for y in range(1, 26):
-            birikimli_co2 += yillik_onlenen * ((1.0 - 0.004) ** (y - 1))
-            co2_bilanco.append(birikimli_co2)
-
+        co2 = [-kb["toplam_lce"]]
+        for y in kb["yillik_onlenen"]:
+            co2.append(co2[-1] + y)
         fig_co2 = go.Figure()
-        fig_co2.add_trace(go.Scatter(x=yillar_co2, y=co2_bilanco, mode="lines+markers", name="Net CO₂ Bilançosu", line=dict(color="forestgreen", width=3)))
-        fig_co2.add_hline(y=0, line_dash="dash", line_color="red", annotation_text="Karbon Nötr Noktası")
-        fig_co2.update_layout(
-            title="Zaman İçinde Kümülatif CO₂ Tasarrufu (tCO₂)",
-            xaxis_title="Yıl", yaxis_title="Bilanço (tCO₂)", height=340, margin=dict(t=40, b=10, l=10, r=10)
-        )
-        st.plotly_chart(fig_co2, use_container_width=True)
+        fig_co2.add_trace(go.Scatter(x=yillar_co2, y=co2, mode="lines+markers", name="Net CO₂ bilançosu",
+                                     line=dict(color="forestgreen", width=3)))
+        fig_co2.add_hline(y=0, line_dash="dash", line_color="red", annotation_text="Karbon nötr noktası")
+        fig_co2.update_layout(title="Kümülatif Net CO₂ Bilançosu (tCO₂)", xaxis_title="Yıl", yaxis_title="tCO₂",
+                              height=340, margin=dict(t=40, b=10, l=10, r=10))
+        st.plotly_chart(fig_co2, **GENIS)
 
         st.success(
-            f"**Çevresel Sürdürülebilirlik Değerlendirmesi:** Tesisin üretim ve kurulum aşamalarından kaynaklanan toplam gömülü karbonu "
-            f"(**{toplam_lce:,.1f} tCO₂**), işletmeye alındıktan yalnızca **{cpbt:.2f} yıl** içinde temiz elektrik üretimiyle dengelenmektedir. "
-            f"25 yıllık ömür boyunca sağlanan **{net_onlenen:,.0f} tCO₂** net emisyon azaltımı, kampüsün karbon ayak izini kalıcı biçimde düşürmektedir."
+            f"**Çevresel Değerlendirme:** Tesisin gömülü karbonu (**{kb['toplam_lce']:,.1f} tCO₂**), işletmenin ilk "
+            f"**{kb['cpbt']:.2f} yılında** dengelenmektedir. 25 yıllık ömür boyunca brüt **{kb['brut_onlenen']:,.0f} tCO₂** emisyon "
+            f"önlenir; gömülü karbon düşüldükten sonra net azaltım **{kb['net_onlenen']:,.0f} tCO₂**'dir."
         )
 
         st.divider()
-        st.markdown("### Sistem Yaşamında Emisyon Ayrıntıları (Gömülü Karbon — LCE)")
-        lce_satirlar = [
-            {"Öğe": "PV Modülleri (Çin)", "Birim LCE Katsayısı": "1.713 kgCO₂/kWp", "Miktar": f"{gecerli_kapasite:,.2f} kWp", "Alt Toplam (tCO₂)": f"{modul_lce:,.2f}"},
-            {"Öğe": "Taşıyıcı Sehpalar (Türkiye)", "Birim LCE Katsayısı": "3.26 kgCO₂/kg", "Miktar": f"{sehpa_kg:,.0f} kg", "Alt Toplam (tCO₂)": f"{sehpa_lce:,.2f}"},
-            {"Öğe": "İnvertörler (Türkiye)", "Birim LCE Katsayısı": "323 kgCO₂/birim", "Miktar": f"{inv_sayisi} Adet", "Alt Toplam (tCO₂)": f"{inv_lce:,.2f}"},
+        st.markdown("### 🌍 Finansal NBD ve Sosyal NBD (Gölge Karbon Fiyatı)")
+        st.markdown(
+            "Kamu yatırımı değerlendirmesinde önlenen emisyonların toplumsal değeri, parametrik bir **gölge karbon fiyatı** ile "
+            "parasallaştırılır. Bu değer finansal nakit akışına eklenmez; ayrı bir **Sosyal NBD** göstergesi olarak raporlanır. "
+            "Sınırda karbon düzenleme mekanizması (SKDM) ürün ithalatına yöneliktir ve üniversitenin elektrik tüketimine doğrudan "
+            "uygulanmaz; buradaki fiyat bir kamu değerleme parametresidir."
+        )
+        sc1, sc2, sc3 = st.columns(3)
+        with sc1:
+            karbon_fiyati = st.slider("Gölge karbon fiyatı (€/tCO₂, 1. yıl)", 0, 100, 50, 5)
+        with sc2:
+            karbon_artis = st.slider("Gölge karbon fiyatı yıllık artışı (%)", 0.0, 6.0, ENFLASYON * 100, 0.5) / 100.0
+        with sc3:
+            yekg_fiyati = st.slider("YEK-G / yeşil sertifika değeri (€/MWh)", 0.0, 5.0, 0.5, 0.1,
+                                    help="Parametrik değer; piyasa fiyatıyla güncellenmelidir.")
+        sn = sosyal_nbd(res, kb, karbon_fiyati, karbon_artis=karbon_artis, yekg_fiyati=yekg_fiyati)
+        s1, s2, s3, s4 = st.columns(4)
+        s1.metric("Finansal NBD", para(sn["finansal"]))
+        s2.metric("Önlenen Emisyon Değeri (BD)", para(sn["karbon_bd"]), f"− gömülü karbon {sn['lce_maliyeti']:,.0f} €",
+                  delta_color="off")
+        s3.metric("YEK-G Değeri (BD)", para(sn["yekg_bd"]))
+        s4.metric("Sosyal NBD", para(sn["sosyal"]), f"{sn['sosyal'] - sn['finansal']:+,.0f} € (finansal NBD'ye göre)")
+        fig_sn = go.Figure(go.Waterfall(
+            orientation="v", measure=["absolute", "relative", "relative", "relative", "total"],
+            x=["Finansal NBD", "Önlenen emisyon değeri", "Gömülü karbon (t = 0)", "YEK-G değeri", "Sosyal NBD"],
+            y=[sn["finansal"], sn["karbon_bd"], -sn["lce_maliyeti"], sn["yekg_bd"], 0],
+            text=[f"{v / 1000:,.0f} k€" for v in (sn["finansal"], sn["karbon_bd"], -sn["lce_maliyeti"], sn["yekg_bd"], sn["sosyal"])],
+            textposition="outside"
+        ))
+        fig_sn.update_layout(title="Finansal NBD'den Sosyal NBD'ye", yaxis_title="€", height=380,
+                             margin=dict(t=45, b=10, l=10, r=10))
+        st.plotly_chart(fig_sn, **GENIS)
+        st.caption(
+            f"Önlenen emisyonlar bozunumlu yıllık değerlerdir ve SM = %{res['iskonto_eff'] * 100:.2f} ile iskontolanır; gömülü karbon "
+            f"kurulum anında gölge fiyatla maliyet olarak düşülür. YEK-G belgeleri satılırsa tesisin yenilenebilir enerji niteliği "
+            f"üniversite tarafından ayrıca beyan edilemez (çifte sayım). Gölge karbon fiyatı 0 seçildiğinde Sosyal NBD, finansal NBD "
+            f"ile YEK-G değerinin toplamına eşittir."
+        )
+
+        st.divider()
+        st.markdown("### Gömülü Karbon (LCE) Ayrıntıları")
+        lce = [
+            {"Kalem": "PV modülleri", "Birim LCE": "1.713 kgCO₂/kWp", "Miktar": f"{gecerli_kapasite:,.2f} kWp", "Alt Toplam (tCO₂)": f"{kb['modul_lce']:,.2f}"},
+            {"Kalem": "Taşıyıcı sehpalar", "Birim LCE": "3,26 kgCO₂/kg", "Miktar": f"{kb['sehpa_kg']:,.0f} kg", "Alt Toplam (tCO₂)": f"{kb['sehpa_lce']:,.2f}"},
+            {"Kalem": "İnvertörler", "Birim LCE": "323 kgCO₂ / 125 kW", "Miktar": f"{res['inv_toplam_kw']:,.0f} kWac ({res['inv_dagilim']})", "Alt Toplam (tCO₂)": f"{kb['inv_lce']:,.2f}"},
         ]
         if bess_kapasite > 0:
-            lce_satirlar.append(
-                {"Öğe": "BESS Batarya Sistemi (LFP)", "Birim LCE Katsayısı": "85 kgCO₂/kWh", "Miktar": f"{bess_kapasite:,} kWh", "Alt Toplam (tCO₂)": f"{bess_lce:,.2f}"}
-            )
-
-        st.markdown(pd.DataFrame(lce_satirlar).to_html(index=False, classes="table table-striped table-dark"), unsafe_allow_html=True)
+            lce.append({"Kalem": "Batarya sistemi (LFP)", "Birim LCE": "85 kgCO₂/kWh", "Miktar": f"{bess_kapasite:,} kWh", "Alt Toplam (tCO₂)": f"{kb['bess_lce']:,.2f}"})
+        lce.append({"Kalem": "TOPLAM", "Birim LCE": "", "Miktar": "", "Alt Toplam (tCO₂)": f"{kb['toplam_lce']:,.2f}"})
+        st.markdown(tablo_html(pd.DataFrame(lce)), unsafe_allow_html=True)
