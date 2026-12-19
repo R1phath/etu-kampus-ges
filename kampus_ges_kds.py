@@ -88,14 +88,30 @@ PVGIS_GLOBINC_ORT = 1699.38      # kWh/m²·yıl, PVGIS-SARAH3 2005–2023
 METEONORM_GLOBINC = 1908.8       # kWh/m²·yıl, Meteonorm 9.0 (PVsyst VC2 GlobInc)
 PVGIS_VERIM_ORANI = PVGIS_GLOBINC_ORT / METEONORM_GLOBINC   # ≈ 0,8903 (−%10,97)
 
-# --- EKONOMİK VARSAYIMLAR (VC2) ---
+# --- EKONOMİK VARSAYIMLAR (VC2 + 4 GERÇEK VERİ PAKETİYLE AMPİRİK KALİBRASYON, Aralık 2026) ---
 PROJE_OMRU = 25
+# EUR enflasyonu %2,0 (KORU): ECB SPF 2026 Ç4 uzun vadeli (5 yıl sonrası) HICP beklentisi ≈ %2,0; ECB fiyat istikrarı hedefi.
+# Tarife yıllık artışı da bu değerle (nominal EUR, reel ≈ %0) modellenir; EPDK 2016→2026 EUR CAGR alış +%0,24, satış −%1,25
+# olduğundan %0 'ampirik' senaryo olarak ayrıca raporlanır (Paket 1).
 ENFLASYON = 0.02
 BOZUNUM = 0.004
+# Sermaye maliyeti %7,50 (KORU, Tornado %6,0 / %9,0): HMB 2026 EUR cinsi Hazine eurobond getirileri + ülke/proje risk primi
+# aralığıyla uyumlu (Paket 3); PVsyst VC2 iskonto oranıyla aynıdır.
+ISKONTO_BAZ = 0.075
+# Tarife bazları (KORU): EPDK 2026 tarife tabloları; 0,1200 €/kWh ve 0,0472 €/kWh, TCMB EVDS Aralık 2026 ortalama
+# kuru 55,1252 TL/€ ile ±%0,2 içinde tutarlıdır (Paket 1).
 TARIFE_SATIS_Y1 = 0.04720        # €/kWh, LÜ-2 veriş yönlü dağıtım bedeli düşülmüş net satış bedeli
 TARIFE_OZTUK_Y1 = 0.12000        # €/kWh, kamu OG perakende birim maliyeti
+EUR_TL_GOSTERIM = 55.13          # TL/€, yalnız gösterim: TCMB EVDS Aralık 2026 ortalaması 55,1252 (eski 55,8)
 ALIM_SURESI = 10                 # yıl, ihtiyaç fazlası enerjinin tarifeden satın alınma süresi
-SURE_SONU_DUSUS = 0.37           # alım süresi sonunda satış bedeli düşüşü
+# Alım süresi sonunda satış bedeli düşüşü %45 (eski %37): EPİAŞ PTF 2024–2026 güneş yakalama fiyatı rejimi
+# (yakalama oranı 2026'da 0,655; Paket 2). Monte Carlo Üçgen [0,25; 0,45; 0,70], Tornado %70 / %25.
+SURE_SONU_DUSUS = 0.45
+# PVsyst VC2 raporunun kendi girdisi: 11. yıldan itibaren uygulanan satış bedeli, %37 düşüşe karşılık gelir.
+# Mutabakat modu (inv_yenileme_modu = "pvsyst") VC2'yi birebir yeniden üretmek için bu değeri kullanır.
+PVSYST_VC2_SURE_SONU_DUSUS = 0.37
+# YEK-G belge birim fiyatı 0,05 €/MWh (eski 0,50): EPİAŞ YEK-G 2021–2026 işlemleri; güneş kaynaklı belge işlemi yok (Paket 2).
+YEKG_FIYATI = 0.05
 PPA_VARSAYILAN = 0.100           # €/kWh, ESCO/PPA ikili anlaşma birim fiyatı (parametrik)
 KVK_ZARAR_SURESI = 5             # KVK Md. 9: zarar en fazla 5 yıl mahsup edilir
 VUK_OMUR = 10                    # yıl, amortisman süresi (hurda değeri 0)
@@ -115,9 +131,30 @@ INV_LCE_KG_PER_KW = 323.0 / 125.0
 LCE_MODUL_FULL_T = 3833.068      # tCO2 (1.713 kgCO2/kWp)
 LCE_SEHPA_FULL_T = 391.396       # tCO2 (3,26 kgCO2/kg)
 SEHPA_KG_FULL = 120_000.0
-SEBEKE_EMISYON = 0.489           # kgCO2/kWh (IEA, Türkiye)
+# Şebeke emisyon faktörleri: ETKB-EVÇED 2024 hesaplama dönemi (yayım 10.12.2026), eski tek faktör 0,489 (IEA) yerine:
+# - Kapsam 2 envanteri (GHG Protokolü, konum bazlı): dağıtım hattına bağlı tüketim noktası EF, ETKB-EVÇED-FRM-042 Rev.01.
+#   Yalnızca öz tüketilen enerjiye uygulanır; birimi PVsyst LCE ile aynıdır (CO2-eşdeğer).
+EMISYON_KAPSAM2 = 0.462          # tCO2-eşd./MWh = kgCO2-eşd./kWh
+# - Proje bazlı kaçınılan emisyon (CPBT, net azaltım, Sosyal NBD): güneş ve rüzgâr birleşik marjı
+#   CM = 0,75·OM + 0,25·BM = 0,75·0,7499 + 0,25·0,3192, ETKB-EVÇED-FRM-039 Rev.03 (CDM Tool 07). Tüm üretime uygulanır.
+EMISYON_BIRLESIK_MARJ = 0.6422   # tCO2/MWh = kgCO2/kWh
 OGRENCI_SAYISI = 5945            # ETÜ öğrenci sayısı (öğrenci başına emisyon göstergesi için)
-BESS_LCE_T_PER_KWH = 0.085       # tCO2/kWh (85 kgCO2/kWh, LFP batarya; parametrik)
+BESS_LCE_T_PER_KWH = 0.085       # tCO2/kWh (85 kgCO2/kWh, LFP batarya; parametrik, kullanılabilir kWh'e uygulanır)
+
+# --- BATARYA (BESS): KULLANILABİLİR kWh TANIMI (Paket 3: NREL ATB/Cole vd. 2025, Fraunhofer ISE 2024) ---
+# Kapasite ve birim fiyat kullanılabilir (usable) kWh başınadır; bu nedenle ayrıca DoD uygulanmaz (DoD = 1,00).
+BESS_BIRIM_FIYAT = 300.0         # €/kWh kullanılabilir, kurulu sistem (eski 250 €/kWh nominal, DoD 0,85 ile ≈ 294 €/kWh kull.)
+BESS_RTE = 0.88                  # gidiş-dönüş verimi (KORU)
+BESS_DOD = 1.00                  # kullanılabilir kapasite tanımı (eski 0,85 nominal tanım)
+BESS_YILLIK_CEVRIM = 300.0       # tam eşdeğer çevrim/yıl (eski 320)
+BESS_OPEX_ORANI = 0.02           # yıllık sabit O&M, CAPEX'in %'si (eski %1,5)
+BESS_YENILEME_YILI = 15          # batarya modülü yenileme yılı (eski 12)
+BESS_YENILEME_ORANI = 0.50       # yenileme bedeli, ilk BESS CAPEX'inin payı, enflasyonla (eski %60)
+
+# Mevcut invertör sigorta oranı: PVsyst VC2 sigorta oranı %0,43 (ilk sürümdeki açıklama: aday invertörün %1,93'ü =
+# %1,50 önleyici bakım + %0,43 VC2 sigortası). "Mevcut invertör yıllık bakım" kaydırıcısı sigortayı içermediğinden
+# elde tutma seçeneğine aynı sigorta oranı ayrıca eklenir (iki seçenek aynı sigorta tabanıyla karşılaştırılır).
+INV_SIGORTA_ORANI = 0.0043
 
 # --- PVsyst VC2 RAPORUNDA YAYIMLANAN DEĞERLER (mutabakat referansı) ---
 PVSYST_VC2_OZET = {
@@ -316,9 +353,9 @@ def simulasyon_hesapla(
     kwp,
     panels,
     bess_kwh=0.0,
-    bess_birim_fiyat=250.0,
+    bess_birim_fiyat=BESS_BIRIM_FIYAT,
     inv_yenileme_modu="gercek",
-    iskonto=0.075,
+    iskonto=ISKONTO_BAZ,
     vergi_orani=0.0,
     amortisman_yontemi="Doğrusal (DA)",
     is_modeli="kamu",
@@ -329,7 +366,7 @@ def simulasyon_hesapla(
     verim_carpan=1.0,
     oztuk_artis=ENFLASYON,
     satis_artis=ENFLASYON,
-    sure_sonu_dusus=SURE_SONU_DUSUS,
+    sure_sonu_dusus=None,
     opex_carpan=1.0,
     detay=True,
     iko=True,
@@ -342,6 +379,12 @@ def simulasyon_hesapla(
       "gercek" -> 12. yılda invertör ekipman + kurulum bedeli yeniden yatırım olarak harcanır,
                   vergili modellerde aktifleştirilip 10 yıl amorti edilir (25. yılda yenileme yok).
       "pvsyst" -> PVsyst VC2 girdisinin aynısı: 12. ve 25. yılda (ekipman / 12) tutarında işletme gideri.
+    sure_sonu_dusus:
+      None     -> mutabakat modunda VC2'nin kendi girdisi PVSYST_VC2_SURE_SONU_DUSUS (%37), diğer modlarda
+                  ampirik baz SURE_SONU_DUSUS (%45). Açık bir değer verilirse (Tornado, Monte Carlo) her modda o kullanılır.
+    BESS: kapasite ve birim fiyat kullanılabilir kWh başınadır (DoD = 1,00); RTE %88, 300 çevrim/yıl, O&M CAPEX'in
+      %2'si, 15. yılda ilk BESS CAPEX'inin %50'si (enflasyonlu) yenileme. Vergili modellerde her yeniden yatırım
+      gerçekleştiği yıldan itibaren 10 yıl amorti edilir.
     is_modeli:
       "kamu"   -> vergi yok; gelir = satış + öz tüketim tasarrufu.
       "ticari" -> öz tüketim tasarrufu gider azaltımı olarak matraha girer.
@@ -353,6 +396,8 @@ def simulasyon_hesapla(
         return None
     if is_modeli == "kamu":
         vergi_orani = 0.0
+    if sure_sonu_dusus is None:
+        sure_sonu_dusus = PVSYST_VC2_SURE_SONU_DUSUS if inv_yenileme_modu == "pvsyst" else SURE_SONU_DUSUS
     i_eff = iskonto * (1.0 - vergi_orani)
     oran = kwp / CAP_FULL
     inv = invertor_sec(kwp)
@@ -386,7 +431,7 @@ def simulasyon_hesapla(
     # 2. OPEX (tam kampüste 1. yıl = 2.500 sabit + 29.778 değişken = 32.278 €)
     opex_sabit = 2500.00 * opex_carpan
     opex_deg = 29778.00 * oran * opex_carpan
-    opex_bess = capex_bess * 0.015
+    opex_bess = capex_bess * BESS_OPEX_ORANI
     opex_y1 = opex_sabit + opex_deg + opex_bess
 
     # 3. ENERJİ: üretim, öz tüketim, şebekeye satış
@@ -396,7 +441,7 @@ def simulasyon_hesapla(
     egrid_baz = max(0.0, uretim_y1 - esolar_baz)
 
     if bess_kwh > 0 and egrid_baz > 0:
-        rte, dod, yillik_cevrim = 0.88, 0.85, 320.0
+        rte, dod, yillik_cevrim = BESS_RTE, BESS_DOD, BESS_YILLIK_CEVRIM
         max_depolanan = bess_kwh * dod * yillik_cevrim
         gece_ihtiyaci = max(0.0, EUSER_PVSYST - esolar_baz)
         kaydirilan_giris = min(egrid_baz, max_depolanan, gece_ihtiyaci / rte)
@@ -438,8 +483,8 @@ def simulasyon_hesapla(
         else:
             if yil == 12:
                 reinv += (capex_inv_ekipman + capex_inv_kurulum) * f_enf
-        if bess_kwh > 0 and yil == 12:
-            reinv += capex_bess * 0.60 * f_enf
+        if bess_kwh > 0 and yil == BESS_YENILEME_YILI:
+            reinv += capex_bess * BESS_YENILEME_ORANI * f_enf
 
         gelir = satis + tasarruf + ppa
         A["uretim"].append(uretim_y1 * f_boz)
@@ -455,16 +500,17 @@ def simulasyon_hesapla(
         A["gelir"].append(gelir)
         A["vo"].append(gelir - opex - reinv)
 
-    # 5. AMORTİSMAN (ilk yatırım 1–10. yıl, 12. yıl yeniden yatırımı 12–21. yıl)
+    # 5. AMORTİSMAN (ilk yatırım 1–10. yıl; her yeniden yatırım — 12. yıl invertör, 15. yıl BESS — gerçekleştiği
+    #    yıldan itibaren 10 yıl, proje ömrüyle sınırlı)
     amort = [0.0] * PROJE_OMRU
     for t in range(min(VUK_OMUR, PROJE_OMRU)):
         amort[t] += amort_ilk[t]
-    reinv_12 = A["reinv"][11] if PROJE_OMRU >= 12 else 0.0
-    if reinv_12 > 0:
-        amort_re, _ = amortisman_programi(reinv_12, VUK_OMUR, amortisman_yontemi)
-        for j, p in enumerate(amort_re):
-            if 11 + j < PROJE_OMRU:
-                amort[11 + j] += p
+    for t0, tutar in enumerate(A["reinv"]):
+        if tutar > 0:
+            amort_re, _ = amortisman_programi(tutar, VUK_OMUR, amortisman_yontemi)
+            for j, p in enumerate(amort_re):
+                if t0 + j < PROJE_OMRU:
+                    amort[t0 + j] += p
 
     # 6. KURUMLAR VERGİSİ (KVK Md. 9, 5 yıllık zarar mahsubu)
     if vergi_orani > 0:
@@ -552,6 +598,7 @@ def simulasyon_hesapla(
 
     return {
         "is_modeli": is_modeli, "vergi_orani": vergi_orani, "iskonto": iskonto, "iskonto_eff": i_eff,
+        "sure_sonu_dusus": sure_sonu_dusus,
         "inv_yenileme_modu": inv_yenileme_modu,
         "oran": oran, "inv_sayisi": inv["adet"], "inv_dagilim": inv["dagilim"],
         "inv_toplam_kw": inv["toplam_kw"], "dc_ac": inv["dc_ac"],
@@ -667,10 +714,12 @@ _yuzde1 = lambda x: f"%{x * 100:.1f}"
 _carpan = lambda x: f"{x:.2f}×"
 _verim = lambda x: f"{x * OZGUL_VERIM:,.0f} kWh/kWp"
 TORNADO_BANTLARI = [
-    # (anahtar, etiket, kötümser değer, iyimser değer, gösterim) — bantlar parametrik varsayımdır
+    # (anahtar, etiket, kötümser değer, iyimser değer, gösterim)
+    # Öz tüketim ±%20 (KORU) ve satış ±%25 (eski ±%20): EPDK 2016–2026 seviye σ'ları %17 / %22 (Paket 1).
     ("oztuk_tarifesi", "Öz tüketim birim değeri (±%20)", TARIFE_OZTUK_Y1 * 0.80, TARIFE_OZTUK_Y1 * 1.20, _f4),
-    ("satis_tarifesi", "Şebekeye satış bedeli (±%20)", TARIFE_SATIS_Y1 * 0.80, TARIFE_SATIS_Y1 * 1.20, _f4),
-    ("sure_sonu_dusus", "Alım süresi sonrası düşüş", 0.55, 0.20, _yuzde0),
+    ("satis_tarifesi", "Şebekeye satış bedeli (±%25)", TARIFE_SATIS_Y1 * 0.75, TARIFE_SATIS_Y1 * 1.25, _f4),
+    # Alım süresi sonrası düşüş %70 / %25 (eski %55 / %20): EPİAŞ PTF güneş yakalama fiyatı (Paket 2).
+    ("sure_sonu_dusus", "Alım süresi sonrası düşüş (%70 / %25)", 0.70, 0.25, _yuzde0),
     ("capex_carpan", "CAPEX (−%10 / +%15)", 1.15, 0.90, _carpan),
     ("verim_carpan", f"Özgül verim (P90 / P10, σ = %{SIGMA_VERIM_BAZ * 100:.2f})".replace(".", ","),
      1 - 1.2816 * SIGMA_VERIM_BAZ, 1 + 1.2816 * SIGMA_VERIM_BAZ, _verim),
@@ -719,16 +768,30 @@ def vektorel_iko(nakit):
     return sonuc
 
 
-MC_VARSAYILAN = {"capex_min": 0.90, "capex_max": 1.15, "sigma_verim": SIGMA_VERIM_BAZ, "sigma_tarife": 0.15,
-                 "sigma_artis": 0.015, "rho": 0.70, "sigma_opex": 0.10, "dusus_min": 0.20, "dusus_max": 0.55}
+# Monte Carlo varsayılanları — ampirik kalibrasyon (Aralık 2026):
+# - sigma_alis %17 / sigma_satis %22 (eski tek σ %15): EPDK 2016–2026 + TCMB EVDS 132 ay, 2022 hariç seviye σ'ları;
+#   2022 dahil stres değerleri %23 / %32 (Paket 1). Dağılım kırpılmış normal [0,30; 2,50] olarak korunur (alt kırpma
+#   oranı < %0,1; normal sol kuyrukta lognormalden daha ihtiyatlıdır).
+# - rho 0,90 (eski 0,70): alış–satış seviye korelasyonu r = 0,92 [%95 GA 0,70–0,98] (Paket 1).
+# - sigma_artis 1,5 puan ve artis_ort = ENFLASYON (KORU); seviye–artış çapraz korelasyonu 0 (KORU).
+# - dusus Üçgen [0,25; 0,45; 0,70] (eski [0,20; 0,37; 0,55]): EPİAŞ PTF güneş yakalama fiyatı (Paket 2).
+MC_VARSAYILAN = {"capex_min": 0.90, "capex_max": 1.15, "sigma_verim": SIGMA_VERIM_BAZ,
+                 "sigma_alis": 0.17, "sigma_satis": 0.22, "sigma_artis": 0.015, "artis_ort": ENFLASYON,
+                 "rho": 0.90, "sigma_opex": 0.10, "dusus_min": 0.25, "dusus_max": 0.70}
 
 
 def monte_carlo(taban_kw, n=5000, seed=42, **dagilim):
     """Korelasyonlu Monte Carlo. Belirsiz girdiler:
     CAPEX çarpanı ~ PERT(min, 1, max); özgül verim ~ N(1, σ_verim); OPEX ~ N(1, σ_opex);
-    alım süresi sonrası düşüş ~ Üçgen(min, 0,37, max);
-    [öz tüketim seviyesi, satış seviyesi] ve [öz tüketim artışı, satış artışı] ikilileri, ρ korelasyonlu
-    çok değişkenli normalden Cholesky ayrıştırmasıyla çekilir. İskonto oranı ve PPA (sözleşme) sabit tutulur."""
+    alım süresi sonrası düşüş ~ Üçgen(min, SURE_SONU_DUSUS, max);
+    öz tüketim seviyesi ~ N(1, σ_alış), satış seviyesi ~ N(1, σ_satış) (her ikisi [0,30; 2,50] aralığında kırpılır) ve
+    [öz tüketim artışı, satış artışı] ~ N(artis_ort, σ_artış) ikilileri, ρ korelasyonlu çok değişkenli normalden
+    Cholesky ayrıştırmasıyla çekilir. İskonto oranı ve PPA (sözleşme) sabit tutulur.
+    Geriye dönük uyumluluk: sigma_tarife verilirse sigma_alis ve sigma_satis'in ikisine de atanır."""
+    dagilim = dict(dagilim)
+    if "sigma_tarife" in dagilim:
+        s = dagilim.pop("sigma_tarife")
+        dagilim["sigma_alis"] = dagilim["sigma_satis"] = s
     d = {**MC_VARSAYILAN, **dagilim}
     rng = np.random.default_rng(seed)
     a, b = d["capex_min"], d["capex_max"]
@@ -742,10 +805,10 @@ def monte_carlo(taban_kw, n=5000, seed=42, **dagilim):
     kor = np.array([[1.0, rho, 0.0, 0.0], [rho, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, rho], [0.0, 0.0, rho, 1.0]])
     L = np.linalg.cholesky(kor)
     Z = rng.standard_normal((n, 4)) @ L.T
-    oz_sev = np.clip(1.0 + d["sigma_tarife"] * Z[:, 0], 0.30, 2.50)
-    sat_sev = np.clip(1.0 + d["sigma_tarife"] * Z[:, 1], 0.30, 2.50)
-    oz_art = ENFLASYON + d["sigma_artis"] * Z[:, 2]
-    sat_art = ENFLASYON + d["sigma_artis"] * Z[:, 3]
+    oz_sev = np.clip(1.0 + d["sigma_alis"] * Z[:, 0], 0.30, 2.50)
+    sat_sev = np.clip(1.0 + d["sigma_satis"] * Z[:, 1], 0.30, 2.50)
+    oz_art = d["artis_ort"] + d["sigma_artis"] * Z[:, 2]
+    sat_art = d["artis_ort"] + d["sigma_artis"] * Z[:, 3]
 
     oz0 = taban_kw.get("oztuk_tarifesi", TARIFE_OZTUK_Y1)
     sat0 = taban_kw.get("satis_tarifesi", TARIFE_SATIS_Y1)
@@ -768,7 +831,8 @@ def monte_carlo(taban_kw, n=5000, seed=42, **dagilim):
                              "Satış bedeli artışı": sat_art})
     spearman = girdiler.rank().corrwith(pd.Series(nbd).rank(), method="pearson")
     return {"nbd": nbd, "iko": iko, "gos": gos, "spearman": spearman.sort_values(key=np.abs, ascending=False),
-            "gercek_rho": float(np.corrcoef(oz_sev, sat_sev)[0, 1]), "n": n, "seed": seed, "dagilim": d}
+            "gercek_rho": float(np.corrcoef(oz_sev, sat_sev)[0, 1]), "n": n, "seed": seed, "dagilim": d,
+            "kirpma_orani": float(np.mean((oz_sev <= 0.30) | (sat_sev <= 0.30)))}
 
 
 def mc_ozet(mc):
@@ -953,14 +1017,22 @@ def invertor_yenileme_vergi_analizi(inv_p, degerlendirme_yili, eski_yillik_masra
     }
 
 
-def karbon_bilancosu(res, bess_kwh, ogrenci=OGRENCI_SAYISI):
-    """PVsyst VC2 LCE kalemlerinin kapasiteye ölçeklenmesi ve bozunumlu önlenen emisyon (tCO2).
+def karbon_bilancosu(res, bess_kwh, ogrenci=OGRENCI_SAYISI, ef_oz=None, ef_veris=None, ef_kapsam2=None):
+    """PVsyst VC2 LCE kalemlerinin kapasiteye ölçeklenmesi ve bozunumlu karbon göstergeleri (tCO2).
 
-    Önlenen emisyon, şebekeye teslim edilen enerji (öz tüketim + şebekeye veriş) üzerinden hesaplanır; BESS
-    seçildiğinde batarya dönüşüm kaybı böylece düşülmüş olur (BESS yokken üretimle aynıdır). İki bileşene ayrılır:
-      - Kapsam 2 azaltımı: öz tüketilen enerji kurumun şebekeden alımını azaltır (envanter azaltımı),
-      - Önlenen şebeke emisyonu: şebekeye verilen ihtiyaç fazlası (kurumun envanterini azaltmaz).
+    İki ayrı resmî ETKB-EVÇED 2024 emisyon faktörü kullanılır:
+      - Kapsam 2 envanter azaltımı (GHG Protokolü, konum bazlı): yalnızca öz tüketilen enerji ×
+        EMISYON_KAPSAM2 (0,462 tCO2-eşd./MWh, dağıtım hattı tüketim noktası). Kurumun envanterini azaltır.
+      - Proje bazlı kaçınılan emisyon: şebekeye teslim edilen tüm enerji (öz tüketim + veriş) ×
+        EMISYON_BIRLESIK_MARJ (0,6422 tCO2/MWh, güneş-rüzgâr birleşik marjı). CPBT, net azaltım ve Sosyal NBD
+        bu büyüklükle hesaplanır; kurum envanterinden ayrıca düşülmez.
+    Duyarlılık için ef_oz (öz tüketilen enerjinin kaçınılan emisyon faktörü) ve ef_veris (verişin faktörü) ayrı
+    verilebilir: muhafazakâr alt sınır ef_oz = ef_veris = 0,462; ayrışık senaryo ef_oz = 0,462, ef_veris = 0,6422.
+    BESS seçildiğinde batarya dönüşüm kaybı teslim edilen enerjiden düşülmüş olur (BESS yokken üretimle aynıdır).
     Öğrenci başına göstergeler `ogrenci` sayısına bölünerek verilir."""
+    ef_oz = EMISYON_BIRLESIK_MARJ if ef_oz is None else ef_oz
+    ef_veris = EMISYON_BIRLESIK_MARJ if ef_veris is None else ef_veris
+    ef_kapsam2 = EMISYON_KAPSAM2 if ef_kapsam2 is None else ef_kapsam2
     oran = res["oran"]
     modul_lce = LCE_MODUL_FULL_T * oran
     sehpa_kg = SEHPA_KG_FULL * oran
@@ -969,28 +1041,33 @@ def karbon_bilancosu(res, bess_kwh, ogrenci=OGRENCI_SAYISI):
     bess_lce = bess_kwh * BESS_LCE_T_PER_KWH
     toplam_lce = modul_lce + sehpa_lce + inv_lce + bess_lce
     A = res["yillik"]
-    yillik_kapsam2 = [q * SEBEKE_EMISYON / 1000.0 for q in A["esolar"]]
-    yillik_veris = [q * SEBEKE_EMISYON / 1000.0 for q in A["egrid"]]
-    yillik = [a + b for a, b in zip(yillik_kapsam2, yillik_veris)]
+    yillik_kapsam2 = [q * ef_kapsam2 / 1000.0 for q in A["esolar"]]
+    yillik_oz = [q * ef_oz / 1000.0 for q in A["esolar"]]
+    yillik_veris = [q * ef_veris / 1000.0 for q in A["egrid"]]
+    yillik = [a + b for a, b in zip(yillik_oz, yillik_veris)]
     brut = float(sum(yillik))
     kapsam2 = float(sum(yillik_kapsam2))
+    oz_onl = float(sum(yillik_oz))
     veris = float(sum(yillik_veris))
     net = brut - toplam_lce
     n_yil = len(yillik)
     ogr = max(1, int(ogrenci))
+    e_oz, e_veris = float(sum(A["esolar"])), float(sum(A["egrid"]))
     return {"modul_lce": modul_lce, "sehpa_kg": sehpa_kg, "sehpa_lce": sehpa_lce, "inv_lce": inv_lce,
             "bess_lce": bess_lce, "toplam_lce": toplam_lce, "yillik_onlenen": yillik,
-            "yillik_kapsam2": yillik_kapsam2, "yillik_veris": yillik_veris,
+            "yillik_kapsam2": yillik_kapsam2, "yillik_oz_onlenen": yillik_oz, "yillik_veris": yillik_veris,
             "brut_onlenen": brut, "net_onlenen": net,
-            "kapsam2_azaltim": kapsam2, "veris_onlenen": veris,
-            "kapsam2_pay": kapsam2 / brut if brut > 0 else 0.0,
+            "kapsam2_azaltim": kapsam2, "oz_onlenen": oz_onl, "veris_onlenen": veris,
+            "ef_oz": ef_oz, "ef_veris": ef_veris, "ef_kapsam2": ef_kapsam2,
+            "oz_enerji_pay": e_oz / (e_oz + e_veris) if (e_oz + e_veris) > 0 else 0.0,  # öz tüketimin teslim edilen enerjideki payı
+            "veris_pay": veris / brut if brut > 0 else 0.0,                              # verişin kaçınılan emisyondaki payı
             "cpbt": toplam_lce / yillik[0] if yillik[0] > 0 else 0.0,
             "ogrenci": ogr,
-            "ogr_kg_yil_brut_y1": yillik[0] * 1000.0 / ogr,            # 1. yıl brüt önlenen, kgCO2/öğrenci·yıl
-            "ogr_kg_yil_kapsam2_y1": yillik_kapsam2[0] * 1000.0 / ogr,  # 1. yıl Kapsam 2 azaltımı, kgCO2/öğrenci·yıl
+            "ogr_kg_yil_brut_y1": yillik[0] * 1000.0 / ogr,            # 1. yıl brüt kaçınılan, kgCO2/öğrenci·yıl
+            "ogr_kg_yil_kapsam2_y1": yillik_kapsam2[0] * 1000.0 / ogr,  # 1. yıl Kapsam 2 azaltımı, kgCO2-eşd./öğrenci·yıl
             "ogr_kg_yil_net_ort": net / n_yil * 1000.0 / ogr,          # 25 yıllık ortalama net, kgCO2/öğrenci·yıl
             "ogr_t_25_net": net / ogr,                                 # 25 yıllık net, tCO2/öğrenci
-            "ogr_t_25_kapsam2": kapsam2 / ogr}                         # 25 yıllık Kapsam 2, tCO2/öğrenci
+            "ogr_t_25_kapsam2": kapsam2 / ogr}                         # 25 yıllık Kapsam 2, tCO2-eşd./öğrenci
 
 
 # ==============================================================================
@@ -1172,19 +1249,23 @@ inv_mod_secim = st.sidebar.radio(
     ),
     help="Baz senaryo: 12. yılda invertör ekipman ve kurulum bedeli yeniden yatırım olarak harcanır (vergili modellerde "
          "aktifleştirilip 10 yıl amorti edilir); 25. yılda yenileme yapılmaz. Mutabakat modu, PVsyst VC2 raporundaki "
-         "girdiyi (12. ve 25. yılda ekipman/12 tutarında işletme gideri) birebir uygular."
+         "girdileri birebir uygular: 12. ve 25. yılda ekipman/12 tutarında işletme gideri ve VC2'nin alım süresi sonrası "
+         "satış bedeli düşüşü (%37; ampirik baz %45 yalnızca gerçekçi modda kullanılır)."
 )
 inv_mod_kod = "gercek" if inv_mod_secim.startswith("Gerçekçi") else "pvsyst"
 
 st.sidebar.markdown("**Batarya Depolama (BESS)**")
 bess_kapasite = st.sidebar.slider(
-    "BESS Kapasitesi (kWh)", min_value=0, max_value=3000, value=0, step=250,
-    help="0 kWh: bataryasız PVsyst VC2 yapılandırması."
+    "BESS Kapasitesi (kWh, kullanılabilir)", min_value=0, max_value=3000, value=0, step=250,
+    help="Kullanılabilir (usable) kapasite; ayrıca DoD uygulanmaz. 0 kWh: bataryasız PVsyst VC2 yapılandırması."
 )
 bess_birim_cost = st.sidebar.slider(
-    "BESS Birim Maliyeti (€/kWh)", min_value=100, max_value=450, value=250, step=10,
+    "BESS Birim Maliyeti (€/kWh kullanılabilir)", min_value=100, max_value=800, value=int(BESS_BIRIM_FIYAT), step=10,
     disabled=(bess_kapasite == 0),
-    help="Endüstriyel LFP sistemleri için parametrik varsayım."
+    help=(f"Kurulu LFP sistemi, kullanılabilir kWh başına. Varsayılan {BESS_BIRIM_FIYAT:.0f} €/kWh: NREL ATB 2025 ve "
+          f"Fraunhofer ISE 2024 ticari ölçek maliyetleri (Paket 3). Teknik varsayımlar: RTE %{BESS_RTE * 100:.0f}, "
+          f"{BESS_YILLIK_CEVRIM:.0f} çevrim/yıl, yıllık O&M = CAPEX × %{BESS_OPEX_ORANI * 100:.1f}, "
+          f"{BESS_YENILEME_YILI}. yılda ilk CAPEX × %{BESS_YENILEME_ORANI * 100:.0f} yenileme.")
 )
 if bess_kapasite == 0:
     st.sidebar.caption("Birim maliyeti değiştirmek için önce BESS kapasitesi seçin.")
@@ -1194,8 +1275,9 @@ st.sidebar.subheader("Gösterim")
 para_secim = st.sidebar.radio("Para birimi gösterimi:", ("€", "€ ve TL karşılığı"), horizontal=True)
 PARA_TL = para_secim != "€"
 EUR_TL = st.sidebar.slider(
-    "EUR/TL kuru", min_value=30.0, max_value=90.0, value=55.8, step=0.1, disabled=not PARA_TL,
-    help="Yalnızca gösterim içindir; tüm hesaplamalar € bazındadır. Güncel TCMB kuru ile güncelleyin."
+    "EUR/TL kuru", min_value=30.0, max_value=90.0, value=EUR_TL_GOSTERIM, step=0.01, format="%.2f", disabled=not PARA_TL,
+    help="Yalnızca gösterim içindir; tüm hesaplamalar € bazındadır. Varsayılan 55,13 TL/€: TCMB EVDS Aralık 2026 "
+         "ortalaması (55,1252); 0,1200 ve 0,0472 €/kWh tarife bazlarıyla ±%0,2 içinde tutarlıdır."
 )
 
 with st.sidebar.expander("Risk analizi ayarları (Monte Carlo)"):
@@ -1210,12 +1292,21 @@ with st.sidebar.expander("Risk analizi ayarları (Monte Carlo)"):
               f"(modül %1,00, invertör %0,50, kirlenme/uyumsuzluk %1,00, degradasyon %1,00) bileşimi "
               f"σ_sistem = %{PVSYST_SISTEM_SIGMA * 100:.2f}, kareler toplamının karekökü (RSS) ile birleştirilmiştir.")
     ) / 100.0, 6)
-    mc_sigma_tarife = st.slider("Tarife seviyesi standart sapması (%)", 0.0, 40.0, 15.0, 1.0) / 100.0
+    mc_sigma_alis = st.slider(
+        "Öz tüketim seviye σ (%)", 0.0, 40.0, MC_VARSAYILAN["sigma_alis"] * 100, 0.5, format="%.1f",
+        help="Varsayılan %17: EPDK 2016–2026 kamu OG alış tarifesi (TCMB EVDS kuruyla €), 2022 hariç seviye σ; "
+             "2022 dahil stres değeri %23.") / 100.0
+    mc_sigma_satis = st.slider(
+        "Satış bedeli seviye σ (%)", 0.0, 40.0, MC_VARSAYILAN["sigma_satis"] * 100, 0.5, format="%.1f",
+        help="Varsayılan %22: EPDK 2016–2026 net satış bedeli (veriş yönlü dağıtım bedeli düşülmüş), 2022 hariç seviye σ; "
+             "2022 dahil stres değeri %32.") / 100.0
     mc_sigma_artis = st.slider("Tarife yıllık artış standart sapması (puan)", 0.0, 4.0, 1.5, 0.1) / 100.0
-    mc_rho = st.slider("Öz tüketim ve satış tarifeleri arası korelasyon (ρ)", 0.0, 0.95, 0.70, 0.05)
+    mc_rho = st.slider("Öz tüketim ve satış tarifeleri arası korelasyon (ρ)", 0.0, 0.95, MC_VARSAYILAN["rho"], 0.05,
+                       help="Varsayılan 0,90: EPDK 2016–2026 alış–satış seviye korelasyonu r = 0,92 (%95 GA 0,70–0,98).")
     mc_sigma_opex = st.slider("OPEX standart sapması (%)", 0.0, 30.0, 10.0, 1.0) / 100.0
 MC_DAGILIM = dict(MC_VARSAYILAN, capex_min=mc_capex_min, capex_max=mc_capex_max, sigma_verim=mc_sigma_verim,
-                  sigma_tarife=mc_sigma_tarife, sigma_artis=mc_sigma_artis, rho=mc_rho, sigma_opex=mc_sigma_opex)
+                  sigma_alis=mc_sigma_alis, sigma_satis=mc_sigma_satis, sigma_artis=mc_sigma_artis, rho=mc_rho,
+                  sigma_opex=mc_sigma_opex)
 
 with st.sidebar.expander("Aşamalandırma ayarları"):
     faz1_butce = st.slider("1. Faz yatırım bütçesi (€)", 300_000, 1_300_000, 600_000, 25_000)
@@ -2062,7 +2153,10 @@ elif gorunum == "Mühendislik Ekonomisi":
                 with pc3:
                     hurda_dusus = st.slider("Piyasa değeri yıllık düşüşü (puan)", 0.0, 6.0, 3.0, 0.5) / 100.0
                     yeni_bakim = st.slider("Aday invertör yıllık bakım + sigorta (%)", 0.5, 5.0, 1.93, 0.01) / 100.0
-                    eski_bakim = st.slider("Mevcut invertör yıllık bakım (%)", 1.0, 12.0, 6.0, 0.5) / 100.0
+                    eski_bakim = st.slider("Mevcut invertör yıllık bakım (%)", 1.0, 12.0, 6.0, 0.5,
+                                           help=f"Sigorta hariç; elde tutma seçeneğine PVsyst VC2 sigorta oranı "
+                                                f"%{INV_SIGORTA_ORANI * 100:.2f} ayrıca eklenir (aday invertörün %1,93'ü "
+                                                f"= %1,50 bakım + %0,43 sigorta).") / 100.0
 
             aday_edym = inv_p * faktor_a_p(iskonto_orani, n_omur) + inv_p * yeni_bakim
             yillar_yen = list(range(9, 16))
@@ -2106,7 +2200,7 @@ elif gorunum == "Mühendislik Ekonomisi":
             satir = res["tablo"].iloc[min(deg_yili, 25)]
             yillik_gelir_baz = float(satir["Elektrik Satışı"] + satir["Fatura Değeri (Tarife)"])
             yeni_inv_masraf = inv_p * yeni_bakim
-            eski_inv_masraf = inv_p * eski_bakim + yillik_gelir_baz * (durus_kaybi_pct / 100.0) + inv_p * 0.0043
+            eski_inv_masraf = inv_p * eski_bakim + yillik_gelir_baz * (durus_kaybi_pct / 100.0) + inv_p * INV_SIGORTA_ORANI
 
             ya = invertor_yenileme_vergi_analizi(
                 inv_p=inv_p, degerlendirme_yili=deg_yili, eski_yillik_masraf=eski_inv_masraf,
@@ -2274,12 +2368,15 @@ elif gorunum == "Risk ve Duyarlılık Analizi":
             {"Girdi": "CAPEX çarpanı", "Dağılım": f"PERT (min {d['capex_min']:.2f}, en olası 1,00, maks {d['capex_max']:.2f})"},
             {"Girdi": "Özgül verim çarpanı", "Dağılım": f"Normal (1, σ = %{d['sigma_verim'] * 100:.2f}) — PVGIS-SARAH3 (2005–2023) iklim (%3,16) + PVsyst sistem (%1,80) RSS"},
             {"Girdi": "OPEX çarpanı", "Dağılım": f"Normal (1, σ = %{d['sigma_opex'] * 100:.0f})"},
-            {"Girdi": "Alım süresi sonrası düşüş", "Dağılım": f"Üçgen (%{d['dusus_min'] * 100:.0f}, %{SURE_SONU_DUSUS * 100:.0f}, %{d['dusus_max'] * 100:.0f})"},
-            {"Girdi": "Öz tüketim ve satış tarifesi seviyesi", "Dağılım": f"Çok değişkenli normal (1, σ = %{d['sigma_tarife'] * 100:.0f}), ρ = {d['rho']:.2f} (Cholesky)"},
-            {"Girdi": "Öz tüketim ve satış tarifesi yıllık artışı", "Dağılım": f"Çok değişkenli normal (%{ENFLASYON * 100:.0f}, σ = {d['sigma_artis'] * 100:.1f} puan), ρ = {d['rho']:.2f}"},
+            {"Girdi": "Alım süresi sonrası düşüş", "Dağılım": f"Üçgen (%{d['dusus_min'] * 100:.0f}, %{SURE_SONU_DUSUS * 100:.0f}, %{d['dusus_max'] * 100:.0f}) — EPİAŞ PTF 2016–2026 güneş yakalama fiyatı"},
+            {"Girdi": "Öz tüketim değeri seviyesi", "Dağılım": f"Kırpılmış normal (1, σ_alış = %{d['sigma_alis'] * 100:.0f}; [0,30; 2,50]) — EPDK 2016–2026 + TCMB EVDS, 2022 hariç (stres %23)"},
+            {"Girdi": "Satış bedeli seviyesi", "Dağılım": f"Kırpılmış normal (1, σ_satış = %{d['sigma_satis'] * 100:.0f}; [0,30; 2,50]) — EPDK 2016–2026 + TCMB EVDS, 2022 hariç (stres %32)"},
+            {"Girdi": "Öz tüketim ↔ satış seviye korelasyonu", "Dağılım": f"ρ = {d['rho']:.2f} (Cholesky) — EPDK 2016–2026 yıllık seviye r = 0,92"},
+            {"Girdi": "Öz tüketim ve satış tarifesi yıllık artışı", "Dağılım": f"Çok değişkenli normal (%{d['artis_ort'] * 100:.1f}, σ = {d['sigma_artis'] * 100:.1f} puan), ρ = {d['rho']:.2f}; seviye–artış korelasyonu 0"},
             {"Girdi": "Sermaye maliyeti ve PPA fiyatı", "Dağılım": "Sabit (karar parametresi / sözleşme koşulu)"},
         ])), unsafe_allow_html=True)
-        st.caption(f"Gerçekleşen örneklem korelasyonu (tarife seviyeleri): {mc['gercek_rho']:.3f}.")
+        st.caption(f"Gerçekleşen örneklem korelasyonu (tarife seviyeleri): {mc['gercek_rho']:.3f}; alt sınırda (0,30) "
+                   f"kırpılan çekiliş oranı %{mc.get('kirpma_orani', 0.0) * 100:.2f}.")
 
         if mco["p_zarar"] < 0.05:
             st.success(
@@ -2489,8 +2586,10 @@ elif gorunum == "Model Doğrulama (PVsyst VC2 Mutabakatı)":
     st.header("Model Doğrulama: PVsyst VC2 Mutabakatı")
     st.markdown(
         "Karar destek modeli, PVsyst VC2 raporunun girdileriyle (tam kampüs, 11 bina, BESS yok, kamu modeli, %7,50 iskonto, "
-        "VC2 invertör yenileme girdisi) çalıştırıldığında raporun finansal sonuçlarını yeniden üretir. Aşağıdaki karşılaştırma "
-        "sol paneldeki seçimlerden bağımsızdır."
+        "VC2 invertör yenileme girdisi, VC2'nin 11. yıldan itibaren uyguladığı satış bedeline karşılık gelen %37 alım süresi "
+        "sonrası düşüş) çalıştırıldığında raporun finansal sonuçlarını yeniden üretir. Ampirik kalibrasyondaki %45 düşüş "
+        "(EPİAŞ PTF güneş yakalama fiyatı) yalnızca gerçekçi modda ve risk analizinde kullanılır; mutabakat bu nedenle "
+        "kalibrasyondan etkilenmez. Aşağıdaki karşılaştırma sol paneldeki seçimlerden bağımsızdır."
     )
     taban = dict(kwp=CAP_FULL, panels=PANEL_FULL, bess_kwh=0.0, iskonto=0.075, vergi_orani=0.0, is_modeli="kamu")
     r_mut = simulasyon_hesapla(inv_yenileme_modu="pvsyst", **taban)
@@ -2644,7 +2743,8 @@ elif gorunum == "PVsyst: Finansal Rapor":
                 st.markdown(f"- **Batarya depolama ({bess_kapasite:,} kWh):** {res['capex_bess']:,.2f} €")
             st.success(f"**TOPLAM CAPEX:** {res['capex_toplam']:,.2f} € (özgül yatırım {res['ozgul_capex']:.2f} €/Wp)")
 
-        yil11 = TARIFE_SATIS_Y1 * ((1 + ENFLASYON) ** (ALIM_SURESI - 1)) * (1 - SURE_SONU_DUSUS)
+        dusus_etkin = res["sure_sonu_dusus"]
+        yil11 = TARIFE_SATIS_Y1 * ((1 + ENFLASYON) ** (ALIM_SURESI - 1)) * (1 - dusus_etkin)
         st.markdown("### İşletme Maliyetleri ve Tarife Varsayımları")
         col_o1, col_o2 = st.columns(2)
         with col_o1:
@@ -2655,8 +2755,9 @@ elif gorunum == "PVsyst: Finansal Rapor":
         with col_o2:
             st.markdown(f"- **İhtiyaç fazlası satış bedeli (ilk {ALIM_SURESI} yıl, lisanssız üretim mevzuatı):** "
                         f"{TARIFE_SATIS_Y1:.5f} €/kWh, yıllık +%{ENFLASYON * 100:.0f}")
-            st.markdown(f"- **Alım süresi sonrası:** %{SURE_SONU_DUSUS * 100:.0f} düşüş; 11. yıl ≈ {yil11:.4f} €/kWh, "
-                        f"sonrasında nominal sabit (yalnızca bozunum)")
+            st.markdown(f"- **Alım süresi sonrası:** %{dusus_etkin * 100:.0f} düşüş"
+                        + (" (PVsyst VC2 girdisi, mutabakat modu)" if inv_mod_kod == "pvsyst" else " (EPİAŞ PTF güneş yakalama fiyatı)")
+                        + f"; 11. yıl ≈ {yil11:.4f} €/kWh, sonrasında nominal sabit (yalnızca bozunum)")
             st.markdown(f"- **Öz tüketim birim değeri:** {TARIFE_OZTUK_Y1:.5f} €/kWh, yıllık +%{ENFLASYON * 100:.0f}")
             st.markdown(f"- **Sermaye maliyeti:** %{iskonto_yuzde:.2f} | **Vergi:** %{vergi_yuzde} | **Amortisman:** 10 yıl ({amort_secim})")
 
@@ -2687,29 +2788,36 @@ elif gorunum == "PVsyst: Karbon Bilançosu":
         st.warning("Lütfen sol menüden en az bir uygun bina seçin.")
     else:
         kb = karbon_bilancosu(res, bess_kapasite)
-        st.markdown(f"Sistem ömrü (25 yıl) boyunca karbon bilançosu; şebeke emisyon faktörü {SEBEKE_EMISYON * 1000:.0f} gCO₂/kWh "
-                    f"(IEA, Türkiye), yıllık %{BOZUNUM * 100:.1f} modül bozunumu dahil.")
+        st.markdown(
+            f"Sistem ömrü (25 yıl) boyunca karbon bilançosu, yıllık %{BOZUNUM * 100:.1f} modül bozunumu dahil. İki resmî "
+            f"ETKB-EVÇED 2024 emisyon faktörü kullanılır (hesaplama yayımı 10.12.2026): **kaçınılan emisyon, CPBT ve Sosyal NBD** "
+            f"için güneş-rüzgâr birleşik marjı **{EMISYON_BIRLESIK_MARJ:.4f} tCO₂/MWh** (ETKB-EVÇED-FRM-039, tüm üretim); "
+            f"**Kapsam 2 envanter azaltımı** için dağıtım hattı tüketim noktası faktörü **{EMISYON_KAPSAM2:.3f} tCO₂-eşd./MWh** "
+            f"(ETKB-EVÇED-FRM-042, yalnızca öz tüketim)."
+        )
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Brüt Önlenen Emisyon (bozunumlu)", f"{kb['brut_onlenen']:,.1f} tCO₂")
+        c1.metric("Brüt Kaçınılan Emisyon (bozunumlu)", f"{kb['brut_onlenen']:,.1f} tCO₂")
         c2.metric("Sistem Gömülü Karbonu (LCE)", f"{kb['toplam_lce']:,.1f} tCO₂")
         c3.metric("Net Önlenen CO₂ = Brüt − LCE", f"{kb['net_onlenen']:,.1f} tCO₂")
         c4.metric("Karbon Geri Ödeme Süresi", f"{kb['cpbt']:.2f} yıl")
 
-        st.markdown("#### Kapsam 2 Azaltımı ve Önlenen Şebeke Emisyonu")
+        st.markdown("#### Kapsam 2 Azaltımı ve Kaçınılan Şebeke Emisyonu")
         e1, e2, e3, e4 = st.columns(4)
-        e1.metric("Kapsam 2 azaltımı (öz tüketim, 25 yıl)", f"{kb['kapsam2_azaltim']:,.1f} tCO₂",
-                  f"brüt önlenenin %{kb['kapsam2_pay'] * 100:.1f}'i", delta_color="off")
-        e2.metric("Önlenen şebeke emisyonu (veriş, 25 yıl)", f"{kb['veris_onlenen']:,.1f} tCO₂",
-                  f"brüt önlenenin %{(1 - kb['kapsam2_pay']) * 100:.1f}'i", delta_color="off")
+        e1.metric("Kapsam 2 azaltımı (öz tüketim, 25 yıl)", f"{kb['kapsam2_azaltim']:,.1f} tCO₂-eşd.",
+                  f"EF {EMISYON_KAPSAM2:.3f}; 1. yıl {kb['yillik_kapsam2'][0]:,.1f} t", delta_color="off")
+        e2.metric("Kaçınılan şebeke emisyonu (veriş, 25 yıl)", f"{kb['veris_onlenen']:,.1f} tCO₂",
+                  f"brüt kaçınılanın %{kb['veris_pay'] * 100:.1f}'i (EF {EMISYON_BIRLESIK_MARJ:.4f})", delta_color="off")
         e3.metric(f"Öğrenci başına net azaltım ({kb['ogrenci']:,} öğrenci)", f"{kb['ogr_kg_yil_net_ort']:,.1f} kgCO₂/öğr.·yıl",
                   f"25 yılda {kb['ogr_t_25_net']:,.2f} tCO₂/öğrenci", delta_color="off")
         e4.metric("Öğrenci başına Kapsam 2 azaltımı (1. yıl)", f"{kb['ogr_kg_yil_kapsam2_y1']:,.1f} kgCO₂/öğr.·yıl",
                   f"1. yıl brüt: {kb['ogr_kg_yil_brut_y1']:,.1f} kgCO₂/öğr.", delta_color="off")
         st.caption(
-            "Kurumun Kapsam 2 envanterini yalnızca öz tüketilen enerji azaltır (GHG Protokolü, konum bazlı yaklaşım); şebekeye "
-            "verilen ihtiyaç fazlasının önlediği emisyon kurum envanterinden düşülmez, ayrıca raporlanır. Önlenen emisyon şebekeye "
-            "teslim edilen enerji (öz tüketim + veriş) üzerinden hesaplanır; BESS seçildiğinde batarya kaybı böylece düşülür. "
-            "Net azaltım (brüt − LCE) 25 yıla bölünerek öğrenci başına yıllık ortalamaya çevrilir."
+            "Kurumun Kapsam 2 envanterini yalnızca öz tüketilen enerji azaltır (GHG Protokolü, konum bazlı yaklaşım; tüketim "
+            "noktası faktörü). Proje bazlı kaçınılan emisyon, tesisin yerini aldığı marjinal şebeke üretimini yansıtan birleşik marj "
+            "faktörüyle şebekeye teslim edilen tüm enerji (öz tüketim + veriş) üzerinden hesaplanır ve kurum envanterinden ayrıca "
+            "düşülmez; BESS seçildiğinde batarya kaybı böylece düşülür. Net azaltım (brüt − LCE) 25 yıla bölünerek öğrenci başına "
+            "yıllık ortalamaya çevrilir. LCE (PVsyst) CO₂-eşdeğerdir; birleşik marj faktörü yalnız CO₂ olarak yayımlanmıştır "
+            "(tüketim noktası faktöründe iki birim arasındaki fark %0,7)."
         )
 
         yillar_co2 = list(range(0, 26))
@@ -2729,6 +2837,22 @@ elif gorunum == "PVsyst: Karbon Bilançosu":
             f"**{kb['cpbt']:.2f} yılında** dengelenmektedir. 25 yıllık ömür boyunca brüt **{kb['brut_onlenen']:,.0f} tCO₂** emisyon "
             f"önlenir; gömülü karbon düşüldükten sonra net azaltım **{kb['net_onlenen']:,.0f} tCO₂**'dir."
         )
+
+        st.markdown("#### Emisyon Faktörü Duyarlılığı (ETKB-EVÇED 2024)")
+        kb_alt = karbon_bilancosu(res, bess_kapasite, ef_oz=EMISYON_KAPSAM2, ef_veris=EMISYON_KAPSAM2)
+        kb_ayr = karbon_bilancosu(res, bess_kapasite, ef_oz=EMISYON_KAPSAM2, ef_veris=EMISYON_BIRLESIK_MARJ)
+        ef_satir = []
+        for ad, k_ in (("Baz: birleşik marj 0,6422 (tüm üretim)", kb),
+                       ("Muhafazakâr alt sınır: 0,462 (tüm üretim)", kb_alt),
+                       ("Ayrışık: 0,462 öz tüketim + 0,6422 veriş", kb_ayr)):
+            s_ = sosyal_nbd(res, k_, 50, mod="karbon")
+            ef_satir.append({"Senaryo": ad, "Brüt kaçınılan, 25 yıl (tCO₂)": f"{k_['brut_onlenen']:,.0f}",
+                             "Net (− LCE) (tCO₂)": f"{k_['net_onlenen']:,.0f}", "CPBT (yıl)": f"{k_['cpbt']:.2f}",
+                             "Sosyal NBD @50 €/tCO₂": para(s_["sosyal"])})
+        st.markdown(tablo_html(pd.DataFrame(ef_satir)), unsafe_allow_html=True)
+        st.caption(f"Kapsam 2 envanter azaltımı her üç senaryoda aynıdır (öz tüketim × {EMISYON_KAPSAM2:.3f}): 1. yıl "
+                   f"{kb['yillik_kapsam2'][0]:,.1f} tCO₂-eşd. Sosyal NBD satırları 50 €/tCO₂ ve %{ENFLASYON * 100:.0f} artışla, "
+                   f"δ = 1 (YEK-G satılmaz) varsayımıyla hesaplanır.")
 
         st.divider()
         st.markdown("### 🌍 Finansal NBD ve Sosyal NBD (Gölge Karbon Fiyatı)")
@@ -2751,9 +2875,10 @@ elif gorunum == "PVsyst: Karbon Bilançosu":
             karbon_artis = st.slider("Gölge karbon fiyatı yıllık artışı (%)", 0.0, 6.0, ENFLASYON * 100, 0.5,
                                      disabled=(cevre_mod != "karbon")) / 100.0
         with sc3:
-            yekg_fiyati = st.slider("YEK-G / yeşil sertifika değeri (€/MWh)", 0.0, 5.0, 0.5, 0.1,
+            yekg_fiyati = st.slider("YEK-G / yeşil sertifika değeri (€/MWh)", 0.00, 0.50, YEKG_FIYATI, 0.01, format="%.2f",
                                     disabled=(cevre_mod != "yekg"),
-                                    help="Parametrik değer; piyasa fiyatıyla güncellenmelidir.")
+                                    help="Varsayılan 0,05 €/MWh: EPİAŞ YEK-G 2021–2026 işlem fiyatları (güneş kaynaklı "
+                                         "belge işlemi gözlenmemiştir); tarama aralığı 0,00–0,50 €/MWh.")
         sn = sosyal_nbd(res, kb, karbon_fiyati, karbon_artis=karbon_artis, yekg_fiyati=yekg_fiyati, mod=cevre_mod)
         s1, s2, s3 = st.columns(3)
         s1.metric("Finansal NBD", para(sn["finansal"]))

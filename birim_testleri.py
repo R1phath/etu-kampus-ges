@@ -24,20 +24,38 @@ for yil, (ps, po, pt, pb) in g.PVSYST_VC2_YILLIK.items():
 kontrol("PVsyst mutabakat: 25 yıl × 4 kalem maks. fark ≤ 0,84 €", maks <= 0.84 + 1e-9, f"({maks:.4f} €)")
 kontrol("Mutabakat NBD", abs(r["nbd"] - g.PVSYST_VC2_OZET["NBD (€)"]) < 1.0, f"({r['nbd']:,.2f})")
 
+kontrol("Mutabakat modu VC2 düşüşünü (%37) kullanır", r["sure_sonu_dusus"] == g.PVSYST_VC2_SURE_SONU_DUSUS == 0.37)
+r_acik = g.simulasyon_hesapla(inv_yenileme_modu="pvsyst", sure_sonu_dusus=0.45, **taban)
+kontrol("Açık düşüş değeri mutabakat modunda da uygulanır (Tornado/MC)", r_acik["sure_sonu_dusus"] == 0.45 and r_acik["nbd"] < r["nbd"])
+
+# --- PAKET 4: ETKB-EVÇED 2024 emisyon faktörleri ---
+kontrol("Eski tek faktör SEBEKE_EMISYON kaldırıldı", "SEBEKE_EMISYON" not in src and not hasattr(g, "SEBEKE_EMISYON"))
+kontrol("EMISYON_KAPSAM2 = 0,462 (FRM-042)", g.EMISYON_KAPSAM2 == 0.462)
+kontrol("EMISYON_BIRLESIK_MARJ = 0,6422 (FRM-039)", g.EMISYON_BIRLESIK_MARJ == 0.6422)
+kontrol("CM = 0,75·OM + 0,25·BM ≈ 0,6422", abs(0.75 * 0.7499 + 0.25 * 0.3192 - g.EMISYON_BIRLESIK_MARJ) < 5e-5)
 kb = g.karbon_bilancosu(r, 0)
-kontrol("Kapsam 2 + veriş = brüt", abs(kb["kapsam2_azaltim"] + kb["veris_onlenen"] - kb["brut_onlenen"]) < 1e-6)
-uret = sum(r["yillik"]["uretim"]) * g.SEBEKE_EMISYON / 1000
-kontrol("BESS yokken brüt = üretim × EF", abs(kb["brut_onlenen"] - uret) < 1e-6, f"({kb['brut_onlenen']:,.1f} t)")
-kontrol("Kapsam 2 payı = E_Solar/GEN", abs(kb["kapsam2_pay"] - g.ESOLAR_FULL / g.GEN_FULL) < 1e-9, f"({kb['kapsam2_pay']:.4f})")
+kontrol("Öz tüketim + veriş kaçınılanı = brüt", abs(kb["oz_onlenen"] + kb["veris_onlenen"] - kb["brut_onlenen"]) < 1e-6)
+uret = sum(r["yillik"]["uretim"]) * g.EMISYON_BIRLESIK_MARJ / 1000
+kontrol("BESS yokken brüt = üretim × 0,6422", abs(kb["brut_onlenen"] - uret) < 1e-6, f"({kb['brut_onlenen']:,.1f} t)")
+kontrol("Kapsam 2 = öz tüketim × 0,462", abs(kb["kapsam2_azaltim"] - sum(r["yillik"]["esolar"]) * 0.462 / 1000) < 1e-6,
+        f"({kb['kapsam2_azaltim']:,.1f} t; 1. yıl {kb['yillik_kapsam2'][0]:,.2f})")
+kontrol("Öz tüketim enerji payı = E_Solar/GEN", abs(kb["oz_enerji_pay"] - g.ESOLAR_FULL / g.GEN_FULL) < 1e-9, f"({kb['oz_enerji_pay']:.4f})")
+kontrol("CPBT = LCE / 1. yıl kaçınılan", abs(kb["cpbt"] - kb["toplam_lce"] / (g.GEN_FULL * 0.6422 / 1000)) < 1e-9, f"({kb['cpbt']:.3f} yıl)")
+kb_alt = g.karbon_bilancosu(r, 0, ef_oz=0.462, ef_veris=0.462)
+kb_ayr = g.karbon_bilancosu(r, 0, ef_oz=0.462, ef_veris=0.6422)
+kontrol("Alt sınır < ayrışık < baz", kb_alt["brut_onlenen"] < kb_ayr["brut_onlenen"] < kb["brut_onlenen"])
+kontrol("Kapsam 2 senaryodan bağımsız", kb_alt["kapsam2_azaltim"] == kb_ayr["kapsam2_azaltim"] == kb["kapsam2_azaltim"])
 kontrol("Öğrenci başına 25 yıl net", abs(kb["ogr_t_25_net"] - kb["net_onlenen"] / 5945) < 1e-12)
 rb = g.simulasyon_hesapla(inv_yenileme_modu="gercek", **{**taban, "bess_kwh": 1000.0})
 kbb = g.karbon_bilancosu(rb, 1000.0)
 kayip = sum(rb["yillik"]["uretim"]) - sum(a + b for a, b in zip(rb["yillik"]["esolar"], rb["yillik"]["egrid"]))
-kontrol("BESS ile önlenen emisyon batarya kaybı kadar düşer", kayip > 0 and abs(sum(rb["yillik"]["uretim"]) * g.SEBEKE_EMISYON / 1000 - kbb["brut_onlenen"] - kayip * g.SEBEKE_EMISYON / 1000) < 1e-6,
+kontrol("BESS ile kaçınılan emisyon batarya kaybı kadar düşer", kayip > 0 and abs(sum(rb["yillik"]["uretim"]) * 0.6422 / 1000 - kbb["brut_onlenen"] - kayip * 0.6422 / 1000) < 1e-6,
         f"(kayıp {kayip:,.0f} kWh)")
 
-s1 = g.sosyal_nbd(r, kb, 50, yekg_fiyati=0.5, mod="karbon")
-s0 = g.sosyal_nbd(r, kb, 50, yekg_fiyati=0.5, mod="yekg")
+s1 = g.sosyal_nbd(r, kb, 50, yekg_fiyati=g.YEKG_FIYATI, mod="karbon")
+s0 = g.sosyal_nbd(r, kb, 50, yekg_fiyati=g.YEKG_FIYATI, mod="yekg")
+kontrol("YEK-G varsayılanı 0,05 €/MWh", g.YEKG_FIYATI == 0.05)
+kontrol("YEK-G kaydırıcısı 0,00–0,50, adım 0,01", 'st.slider("YEK-G / yeşil sertifika değeri (€/MWh)", 0.00, 0.50, YEKG_FIYATI, 0.01, format="%.2f"' in src)
 kontrol("δ=1: YEK-G toplama girmez", abs(s1["sosyal"] - (r["nbd"] + s1["karbon_bd"] - s1["lce_maliyeti"])) < 1e-6)
 kontrol("δ=0: karbon toplama girmez", abs(s0["sosyal"] - (r["nbd"] + s0["yekg_bd"])) < 1e-6)
 kontrol("Karbon fiyatı 0 → sosyal = finansal (δ=1)", abs(g.sosyal_nbd(r, kb, 0, mod="karbon")["sosyal"] - r["nbd"]) < 1e-9)
@@ -90,7 +108,60 @@ rg = g.simulasyon_hesapla(inv_yenileme_modu="gercek", **taban)
 rs = g.simulasyon_hesapla(inv_yenileme_modu="gercek", verim_carpan=g.PVGIS_VERIM_ORANI, **taban)
 kontrol("PVGIS stres testinde NBD > 0 ve İKO > SM", rs["nbd"] > 0 and rs["ivo"] > 0.075,
         f"(NBD {rs['nbd']:,.0f} €, İKO %{rs['ivo'] * 100:.2f}, İGÖS {rs['gos_isk']:.2f} yıl, LCOE {rs['lcoe']:.4f})")
-kontrol("Baz (gerçekçi) NBD değişmedi = 1.318.075 €", abs(rg["nbd"] - 1_318_075.06) < 0.5, f"({rg['nbd']:,.2f})")
+kontrol("Yeni baz (gerçekçi, düşüş %45) NBD = 1.275.282 €", abs(rg["nbd"] - 1_275_282.41) < 0.5, f"({rg['nbd']:,.2f})")
+kontrol("Gerçekçi mod ampirik düşüşü (%45) kullanır", rg["sure_sonu_dusus"] == g.SURE_SONU_DUSUS == 0.45)
+r37 = g.simulasyon_hesapla(inv_yenileme_modu="gercek", sure_sonu_dusus=0.37, **taban)
+kontrol("Düşüş %37 ile eski baz NBD (1.318.075 €) yeniden üretilir", abs(r37["nbd"] - 1_318_075.06) < 0.5, f"({r37['nbd']:,.2f})")
+
+# --- PAKET 1: tarife belirsizliği ---
+mv = g.MC_VARSAYILAN
+kontrol("σ_alış = 0,17, σ_satış = 0,22, tek σ_tarife yok", mv["sigma_alis"] == 0.17 and mv["sigma_satis"] == 0.22 and "sigma_tarife" not in mv)
+kontrol("ρ = 0,90", mv["rho"] == 0.90)
+kontrol("σ_artış = 0,015, artış ortalaması = ENFLASYON = 0,02 (KORU)", mv["sigma_artis"] == 0.015 and mv["artis_ort"] == g.ENFLASYON == 0.02)
+kontrol("Düşüş Üçgen [0,25; 0,45; 0,70]", mv["dusus_min"] == 0.25 and g.SURE_SONU_DUSUS == 0.45 and mv["dusus_max"] == 0.70)
+mc_a = g.monte_carlo({**taban, "inv_yenileme_modu": "gercek"}, n=400, seed=7, sigma_tarife=0.15)
+mc_b = g.monte_carlo({**taban, "inv_yenileme_modu": "gercek"}, n=400, seed=7, sigma_alis=0.15, sigma_satis=0.15)
+kontrol("Geriye uyumluluk: sigma_tarife ikisine de atanır", np.allclose(mc_a["nbd"], mc_b["nbd"])
+        and mc_a["dagilim"]["sigma_alis"] == mc_a["dagilim"]["sigma_satis"] == 0.15)
+kontrol("Kırpılmış normal korunur (lognormal yok)", "np.clip(1.0 + d[\"sigma_alis\"] * Z[:, 0], 0.30, 2.50)" in src and "rng.lognormal" not in src)
+kontrol("Alt kırpma oranı < %0,1 (baz)", mc["kirpma_orani"] < 0.001, f"(%{mc['kirpma_orani'] * 100:.3f})")
+kontrol("Örneklem ρ ≈ 0,90", abs(mc["gercek_rho"] - 0.90) < 0.05, f"({mc['gercek_rho']:.3f})")
+tb_ = {b[0]: b for b in g.TORNADO_BANTLARI}
+kontrol("Tornado 8 satır", len(g.TORNADO_BANTLARI) == 8)
+kontrol("Tornado öz tüketim ±%20 (KORU)", abs(tb_["oztuk_tarifesi"][2] - 0.096) < 1e-12 and abs(tb_["oztuk_tarifesi"][3] - 0.144) < 1e-12)
+kontrol("Tornado satış ±%25", abs(tb_["satis_tarifesi"][2] - 0.0472 * 0.75) < 1e-12 and abs(tb_["satis_tarifesi"][3] - 0.0472 * 1.25) < 1e-12)
+kontrol("Tornado düşüş %70 / %25", tb_["sure_sonu_dusus"][2:4] == (0.70, 0.25))
+kontrol("Tornado artış %0 / %4 ve iskonto %9 / %6 (KORU)", tb_["oztuk_artis"][2:4] == (0.00, 0.04) and tb_["iskonto"][2:4] == (0.090, 0.060))
+kontrol("İki σ kaydırıcısı (17,0 / 22,0) ve ρ 0,90 varsayılanı",
+        '"Öz tüketim seviye σ (%)", 0.0, 40.0, MC_VARSAYILAN["sigma_alis"] * 100' in src
+        and '"Satış bedeli seviye σ (%)", 0.0, 40.0, MC_VARSAYILAN["sigma_satis"] * 100' in src
+        and 'MC_VARSAYILAN["rho"], 0.05' in src)
+kontrol("Gösterim kuru 55,13 TL/€", g.EUR_TL_GOSTERIM == 55.13 and "value=EUR_TL_GOSTERIM" in src and "55.8" not in src)
+kontrol("İskonto %7,50 ve EUR enflasyonu %2,0 (KORU)", g.ISKONTO_BAZ == 0.075 and g.ENFLASYON == 0.02)
+
+# --- PAKET 3: BESS kullanılabilir kWh ---
+kontrol("BESS sabitleri (300 €/kWh kull., DoD 1,00, RTE 0,88, 300 çevrim, O&M %2, 15. yıl %50)",
+        (g.BESS_BIRIM_FIYAT, g.BESS_DOD, g.BESS_RTE, g.BESS_YILLIK_CEVRIM, g.BESS_OPEX_ORANI, g.BESS_YENILEME_YILI,
+         g.BESS_YENILEME_ORANI) == (300.0, 1.00, 0.88, 300.0, 0.02, 15, 0.50))
+kontrol("BESS kaydırıcısı 100–800, varsayılan 300",
+        '"BESS Birim Maliyeti (€/kWh kullanılabilir)", min_value=100, max_value=800, value=int(BESS_BIRIM_FIYAT)' in src)
+kontrol("simulasyon_hesapla varsayılan BESS fiyatı = 300", rb["capex_bess"] == 300_000.0)
+kontrol("BESS O&M = CAPEX × %2", abs(rb["opex_bess"] - 6000.0) < 1e-9)
+re15 = rb["yillik"]["reinv"]
+inv_re = (rb["capex_inv_ekipman"] + rb["capex_inv_kurulum"]) * 1.02 ** 11
+kontrol("BESS yenilemesi 15. yılda %50, 12. yılda yalnızca invertör",
+        abs(re15[14] - 300_000 * 0.5 * 1.02 ** 14) < 1e-6 and abs(re15[11] - inv_re) < 1e-6 and sum(1 for x in re15 if x > 0) == 2)
+kaydirilan = rb["esolar_y1"] - r["esolar_y1"]
+kontrol("Kaydırılan enerji ≤ kapasite × 300 çevrim × RTE (DoD 1,00)", 0 < kaydirilan <= 1000 * 300 * 0.88 + 1e-6, f"({kaydirilan:,.0f} kWh)")
+rt = g.simulasyon_hesapla(kwp=g.CAP_FULL, panels=g.PANEL_FULL, bess_kwh=1000.0, is_modeli="ticari", vergi_orani=0.25)
+kontrol("Vergili model: her yeniden yatırım 10 yıl amorti (Σ amortisman = CAPEX + Σ yenileme)",
+        abs(rt["tablo"]["Amortisman Payı"].sum() - rt["capex_toplam"] - rt["toplam_yenileme"]) < 1e-6)
+d_ = lambda p: g.simulasyon_hesapla(inv_yenileme_modu="gercek", bess_birim_fiyat=p, **{**taban, "bess_kwh": 1000.0})["nbd"] - rg["nbd"]
+kontrol("BESS başabaş ≈ 177,9 €/kWh kull. (300'de ΔNBD < 0)", d_(177.0) > 0 > d_(178.5) and d_(300.0) < 0, f"(ΔNBD@300 = {d_(300.0):,.0f} €)")
+
+# --- İnvertör sigorta sabiti ---
+kontrol("Açıklamasız 0.0043 kalmadı; INV_SIGORTA_ORANI = 0,0043", g.INV_SIGORTA_ORANI == 0.0043
+        and src.count("0.0043") == 1 and "inv_p * INV_SIGORTA_ORANI" in src)
 
 # Ekli PVGIS-SARAH3 CSV dosyası aynı klasördeyse σ_iklim ve ortalama ışınım ondan yeniden hesaplanır
 csv = sorted(glob.glob(os.path.join(BURASI, "*Monthlydata_39.920_41.240_SA3_2005_2023*.csv")))
