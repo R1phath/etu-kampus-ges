@@ -74,6 +74,20 @@ OZGUL_VERIM = GEN_FULL / CAP_FULL  # kWh/kWp/yıl
 E_MAX_DAY = 1_420_000.0
 K_SAT = -np.log(1.0 - ESOLAR_FULL / E_MAX_DAY)
 
+# --- ÖZGÜL VERİM BELİRSİZLİĞİ: PVGIS-SARAH3 IŞINIM SERİSİ + PVsyst VC2 P50–P90 SİSTEM BELİRSİZLİKLERİ ---
+# İklim: PVGIS-SARAH3, 39,920° K / 41,240° D (ETÜ), 2005–2023 aylık H(i) serisi (8° eğim, 19 yıl × 12 ay = 228 gözlem).
+# Yıllık H(i) toplamlarının ortalaması 1.699,38 kWh/m², örneklem std. sapması (ddof = 1) 53,78 kWh/m² → σ_iklim = %3,1648.
+PVGIS_IKLIM_SIGMA = 0.031648
+# Sistem: PVsyst V8.1.8 VC2 P50–P90 sekmesi — PV modül modelleme/parametre %1,00, invertör verimi %0,50,
+# kirlenme/uyumsuzluk %1,00, tahmini degradasyon %1,00 (bağımsız bileşenler, kareler toplamının karekökü).
+PVSYST_SISTEM_SIGMA = math.sqrt(0.01 ** 2 + 0.005 ** 2 + 0.01 ** 2 + 0.01 ** 2)   # ≈ 0,018028 (%1,80)
+# Birleşik özgül verim belirsizliği (RSS): √(%3,1648² + %1,8028²) = %3,6423 → 0,0364 (Tornado P90/P10 ve Monte Carlo σ).
+SIGMA_VERIM_BAZ = round(math.sqrt(PVGIS_IKLIM_SIGMA ** 2 + PVSYST_SISTEM_SIGMA ** 2), 4)
+# İki uydu veri tabanı arası fark (stres testi): PVGIS-SARAH3 8° ortalama H(i) / Meteonorm 9.0 GlobInc (PVsyst VC2).
+PVGIS_GLOBINC_ORT = 1699.38      # kWh/m²·yıl, PVGIS-SARAH3 2005–2023
+METEONORM_GLOBINC = 1908.8       # kWh/m²·yıl, Meteonorm 9.0 (PVsyst VC2 GlobInc)
+PVGIS_VERIM_ORANI = PVGIS_GLOBINC_ORT / METEONORM_GLOBINC   # ≈ 0,8903 (−%10,97)
+
 # --- EKONOMİK VARSAYIMLAR (VC2) ---
 PROJE_OMRU = 25
 ENFLASYON = 0.02
@@ -658,7 +672,8 @@ TORNADO_BANTLARI = [
     ("satis_tarifesi", "Şebekeye satış bedeli (±%20)", TARIFE_SATIS_Y1 * 0.80, TARIFE_SATIS_Y1 * 1.20, _f4),
     ("sure_sonu_dusus", "Alım süresi sonrası düşüş", 0.55, 0.20, _yuzde0),
     ("capex_carpan", "CAPEX (−%10 / +%15)", 1.15, 0.90, _carpan),
-    ("verim_carpan", "Özgül verim (P90 / P10, σ = %4,5)", 1 - 1.2816 * 0.045, 1 + 1.2816 * 0.045, _verim),
+    ("verim_carpan", f"Özgül verim (P90 / P10, σ = %{SIGMA_VERIM_BAZ * 100:.2f})".replace(".", ","),
+     1 - 1.2816 * SIGMA_VERIM_BAZ, 1 + 1.2816 * SIGMA_VERIM_BAZ, _verim),
     ("iskonto", "Sermaye maliyeti, vergi öncesi (±1,5 puan)", 0.090, 0.060, _yuzde1),
     ("oztuk_artis", "Öz tüketim değeri yıllık artışı", 0.00, 0.04, _yuzde1),
     ("opex_carpan", "OPEX (±%20)", 1.20, 0.80, _carpan),
@@ -704,7 +719,7 @@ def vektorel_iko(nakit):
     return sonuc
 
 
-MC_VARSAYILAN = {"capex_min": 0.90, "capex_max": 1.15, "sigma_verim": 0.045, "sigma_tarife": 0.15,
+MC_VARSAYILAN = {"capex_min": 0.90, "capex_max": 1.15, "sigma_verim": SIGMA_VERIM_BAZ, "sigma_tarife": 0.15,
                  "sigma_artis": 0.015, "rho": 0.70, "sigma_opex": 0.10, "dusus_min": 0.20, "dusus_max": 0.55}
 
 
@@ -1188,7 +1203,13 @@ with st.sidebar.expander("Risk analizi ayarları (Monte Carlo)"):
     mc_seed = int(st.number_input("Rastgele sayı tohumu (seed)", min_value=0, max_value=99999, value=42, step=1))
     mc_capex_min = st.slider("CAPEX alt sınırı (PERT, baz = 1,00)", 0.70, 1.00, 0.90, 0.01)
     mc_capex_max = st.slider("CAPEX üst sınırı (PERT, baz = 1,00)", 1.00, 1.50, 1.15, 0.01)
-    mc_sigma_verim = st.slider("Özgül verim standart sapması (%)", 1.0, 10.0, 4.5, 0.5) / 100.0
+    mc_sigma_verim = round(st.slider(
+        "Özgül verim standart sapması (%)", 1.0, 10.0, round(SIGMA_VERIM_BAZ * 100, 2), 0.01, format="%.2f",
+        help=(f"Varsayılan %{SIGMA_VERIM_BAZ * 100:.2f}: PVGIS-SARAH3 (2005–2023, 19 yıl, 8° eğim) yıllar arası iklim "
+              f"değişkenliği σ_iklim = %{PVGIS_IKLIM_SIGMA * 100:.2f} ile PVsyst VC2 P50–P90 dört sistem belirsizliğinin "
+              f"(modül %1,00, invertör %0,50, kirlenme/uyumsuzluk %1,00, degradasyon %1,00) bileşimi "
+              f"σ_sistem = %{PVSYST_SISTEM_SIGMA * 100:.2f}, kareler toplamının karekökü (RSS) ile birleştirilmiştir.")
+    ) / 100.0, 6)
     mc_sigma_tarife = st.slider("Tarife seviyesi standart sapması (%)", 0.0, 40.0, 15.0, 1.0) / 100.0
     mc_sigma_artis = st.slider("Tarife yıllık artış standart sapması (puan)", 0.0, 4.0, 1.5, 0.1) / 100.0
     mc_rho = st.slider("Öz tüketim ve satış tarifeleri arası korelasyon (ρ)", 0.0, 0.95, 0.70, 0.05)
@@ -2251,7 +2272,7 @@ elif gorunum == "Risk ve Duyarlılık Analizi":
         st.markdown("**Dağılım varsayımları** (sol paneldeki 'Risk analizi ayarları' bölümünden değiştirilebilir)")
         st.markdown(tablo_html(pd.DataFrame([
             {"Girdi": "CAPEX çarpanı", "Dağılım": f"PERT (min {d['capex_min']:.2f}, en olası 1,00, maks {d['capex_max']:.2f})"},
-            {"Girdi": "Özgül verim çarpanı", "Dağılım": f"Normal (1, σ = %{d['sigma_verim'] * 100:.1f}) — yıllar arası ışınım değişkenliği"},
+            {"Girdi": "Özgül verim çarpanı", "Dağılım": f"Normal (1, σ = %{d['sigma_verim'] * 100:.2f}) — PVGIS-SARAH3 (2005–2023) iklim (%3,16) + PVsyst sistem (%1,80) RSS"},
             {"Girdi": "OPEX çarpanı", "Dağılım": f"Normal (1, σ = %{d['sigma_opex'] * 100:.0f})"},
             {"Girdi": "Alım süresi sonrası düşüş", "Dağılım": f"Üçgen (%{d['dusus_min'] * 100:.0f}, %{SURE_SONU_DUSUS * 100:.0f}, %{d['dusus_max'] * 100:.0f})"},
             {"Girdi": "Öz tüketim ve satış tarifesi seviyesi", "Dağılım": f"Çok değişkenli normal (1, σ = %{d['sigma_tarife'] * 100:.0f}), ρ = {d['rho']:.2f} (Cholesky)"},
@@ -2271,6 +2292,36 @@ elif gorunum == "Risk ve Duyarlılık Analizi":
             st.warning(
                 f"**Risk Değerlendirmesi:** Zarar olasılığı **%{mco['p_zarar'] * 100:.1f}**'dir. NBD'nin %80 aralığı "
                 f"{para(mco['nbd_p10'])} – {para(mco['nbd_p90'])}. En etkili girdi: **{mc['spearman'].index[0]}**."
+            )
+
+        # --- PVGIS-SARAH3 IŞINIM ÇAPRAZ KONTROLÜ VE STRES TESTİ ---
+        with st.expander("PVGIS-SARAH3 (2005–2023) Işınım Çapraz Kontrolü ve Stres Testi"):
+            st.markdown(
+                f"- **Gerçek ışınım serisi:** PVGIS-SARAH3, 39,920° K / 41,240° D, 2005–2023 (19 yıl, 228 aylık gözlem); 8° eğimli "
+                f"yüzeyde yıllık ortalama H(i) = **{PVGIS_GLOBINC_ORT:,.2f} kWh/m²** (PVsyst VC2 Meteonorm 9.0 GlobInc: "
+                f"{METEONORM_GLOBINC:,.1f} kWh/m²).\n"
+                f"- **Yıllar arası iklim değişkenliği:** σ_iklim = **%{PVGIS_IKLIM_SIGMA * 100:.2f}** (yıllık H(i), n = 19, ddof = 1).\n"
+                f"- **PVsyst VC2 sistem belirsizliği:** modül %1,00 · invertör %0,50 · kirlenme/uyumsuzluk %1,00 · degradasyon %1,00 "
+                f"→ σ_sistem = **%{PVSYST_SISTEM_SIGMA * 100:.2f}**.\n"
+                f"- **Birleşik özgül verim belirsizliği (RSS):** σ = √(σ_iklim² + σ_sistem²) = **%{SIGMA_VERIM_BAZ * 100:.2f}** "
+                f"(Tornado P90/P10 bandı ve Monte Carlo varsayılanı)."
+            )
+            r_st = simulasyon_hesapla(**{**TABAN_KW, "verim_carpan": PVGIS_VERIM_ORANI, "detay": False})
+            st.markdown(f"**Stres testi — özgül verim × {PVGIS_VERIM_ORANI:.4f} "
+                        f"(PVGIS-SARAH3, Meteonorm 9.0'a göre −%{(1 - PVGIS_VERIM_ORANI) * 100:.2f} ışınım)**")
+            p1, p2, p3, p4 = st.columns(4)
+            p1.metric("NBD (stres)", para(r_st["nbd"]), f"{r_st['nbd'] - res['nbd']:+,.0f} € (baza göre)",
+                      delta_color="normal" if r_st["nbd"] >= res["nbd"] else "inverse")
+            p2.metric("İKO (stres)", fmt_iko(r_st["ivo"]),
+                      f"{(r_st['ivo'] - res['ivo']) * 100:+.2f} puan" if (r_st["ivo"] is not None and res["ivo"] is not None) else None)
+            p3.metric("İskontolu Geri Ödeme (stres)", fmt_gos(r_st["gos_isk"], 2),
+                      f"Baz: {fmt_gos(res['gos_isk'], 2)}", delta_color="off")
+            p4.metric("LCOE (stres)", f"{r_st['lcoe']:.4f} €/kWh", f"Baz: {res['lcoe']:.4f} €/kWh", delta_color="off")
+            karar_st = "pozitif kalmaktadır" if r_st["nbd"] > 0 else "negatife dönmektedir"
+            st.caption(
+                f"Aktif bina seçimi, iş modeli, BESS ve invertör ayarlarıyla anlık hesaplanır. Üretim, iki uydu veri tabanının 8° eğimli "
+                f"yüzey yıllık ışınım oranıyla doğrusal ölçeklenmiştir; düşük ışınımdaki küçük ısıl kazanç yok sayıldığından ihtiyatlı "
+                f"bir alt sınırdır. Bu fark altında NBD {karar_st} (SM = %{res['iskonto_eff'] * 100:.2f})."
             )
 
 # ==============================================================================

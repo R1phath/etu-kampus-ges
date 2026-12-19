@@ -1,8 +1,9 @@
 """Birim testleri: streamlit arayüzü olmadan çekirdek fonksiyonlar (AppTest'ten bağımsız)."""
-import sys, types, math, numpy as np
+import sys, os, glob, types, math, numpy as np
 sys.argv = ["x"]
+BURASI = os.path.dirname(os.path.abspath(__file__))
 # Modülü arayüz kodu çalışmadan içe aktarmak için yalnızca 'ARAYÜZ' başlığına kadar olan kısmı yürüt
-src = open("/home/claude/kampus_ges_kds.py", encoding="utf-8").read()
+src = open(os.path.join(BURASI, "kampus_ges_kds.py"), encoding="utf-8").read()
 kes = src.index("# ARAYÜZ\n")
 ns = {}
 exec(compile(src[:kes], "kds_cekirdek", "exec"), ns)
@@ -60,4 +61,49 @@ kontrol("TOPSIS negatif girdiyle C ∈ [0,1]", ((C >= 0) & (C <= 1)).all() and n
 kontrol("YİD etiketi kalmadı", "YİD" not in src)
 w, cr, lam = g.ahp_agirliklari(g.AHP_KARSILASTIRMA)
 kontrol("AHP CR < 0,10", cr < 0.10, f"(w={np.round(w, 4)}, CR={cr:.4f})")
+
+# --- Özgül verim belirsizliği: PVGIS-SARAH3 (2005–2023) + PVsyst VC2 P50–P90 sistem belirsizlikleri ---
+kontrol("PVGIS_IKLIM_SIGMA = 0,031648", g.PVGIS_IKLIM_SIGMA == 0.031648)
+kontrol("PVSYST_SISTEM_SIGMA = √(1² + 0,5² + 1² + 1²) %", abs(g.PVSYST_SISTEM_SIGMA - 0.0180278) < 1e-6,
+        f"({g.PVSYST_SISTEM_SIGMA:.6f})")
+rss = math.sqrt(g.PVGIS_IKLIM_SIGMA ** 2 + g.PVSYST_SISTEM_SIGMA ** 2)
+kontrol("RSS birleşik σ ≈ %3,642", abs(rss - 0.036423) < 1e-6, f"({rss:.6f})")
+kontrol("SIGMA_VERIM_BAZ == 0,0364", g.SIGMA_VERIM_BAZ == 0.0364, f"({g.SIGMA_VERIM_BAZ})")
+kontrol("MC_VARSAYILAN['sigma_verim'] == 0,0364", g.MC_VARSAYILAN["sigma_verim"] == 0.0364)
+kontrol("monte_carlo varsayılan dağılımı σ_verim = 0,0364", mc["dagilim"]["sigma_verim"] == 0.0364)
+vb = [b for b in g.TORNADO_BANTLARI if b[0] == "verim_carpan"]
+kontrol("Tornado'da tek verim_carpan bandı", len(vb) == 1)
+_, v_etiket, v_alt, v_ust, v_bicim = vb[0]
+kontrol("Tornado verim bandı = 1 ∓ 1,2816 × 0,0364",
+        abs(v_alt - (1 - 1.2816 * 0.0364)) < 1e-12 and abs(v_ust - (1 + 1.2816 * 0.0364)) < 1e-12,
+        f"({v_alt:.6f} / {v_ust:.6f} → {v_bicim(v_alt)} / {v_bicim(v_ust)})")
+kontrol("Tornado verim etiketi", v_etiket == "Özgül verim (P90 / P10, σ = %3,64)", f"({v_etiket})")
+blok = src[src.index("TORNADO_BANTLARI = ["):src.index("def tornado_analizi")]
+kontrol("Eski σ = %4,5 kalıntısı yok", "0.045" not in blok and '"sigma_verim": 0.045' not in src)
+kontrol("Slider varsayılanı 3,64, adım 0,01", 'round(SIGMA_VERIM_BAZ * 100, 2), 0.01, format="%.2f"' in src)
+kontrol("İnvertör arıza/duruş kaydırıcıları korunmuş (4.5, 0.5)",
+        src.count('"9. yıl arıza ve kesinti maliyeti (ekipman bedelinin %\'si)", 1.0, 10.0, 4.5, 0.5)') == 1
+        and src.count('"Mevcut invertör yıllık duruş / verim kaybı (gelirin %\'si)", 1.0, 10.0, 4.5, 0.5)') == 1)
+kontrol("PVGIS/Meteonorm verim oranı ≈ 0,8903", abs(g.PVGIS_VERIM_ORANI - 1699.38 / 1908.8) < 1e-15
+        and abs(g.PVGIS_VERIM_ORANI - 0.8903) < 5e-5, f"({g.PVGIS_VERIM_ORANI:.6f})")
+rg = g.simulasyon_hesapla(inv_yenileme_modu="gercek", **taban)
+rs = g.simulasyon_hesapla(inv_yenileme_modu="gercek", verim_carpan=g.PVGIS_VERIM_ORANI, **taban)
+kontrol("PVGIS stres testinde NBD > 0 ve İKO > SM", rs["nbd"] > 0 and rs["ivo"] > 0.075,
+        f"(NBD {rs['nbd']:,.0f} €, İKO %{rs['ivo'] * 100:.2f}, İGÖS {rs['gos_isk']:.2f} yıl, LCOE {rs['lcoe']:.4f})")
+kontrol("Baz (gerçekçi) NBD değişmedi = 1.318.075 €", abs(rg["nbd"] - 1_318_075.06) < 0.5, f"({rg['nbd']:,.2f})")
+
+# Ekli PVGIS-SARAH3 CSV dosyası aynı klasördeyse σ_iklim ve ortalama ışınım ondan yeniden hesaplanır
+csv = sorted(glob.glob(os.path.join(BURASI, "*Monthlydata_39.920_41.240_SA3_2005_2023*.csv")))
+if csv:
+    satir = [l.split() for l in open(csv[0], encoding="utf-8") if l.split() and l.split()[0].isdigit() and len(l.split()) == 5]
+    yillik = {}
+    for y, ay, hh, hi, t in satir:
+        yillik[int(y)] = yillik.get(int(y), 0.0) + float(hi)
+    hi_y = np.array(list(yillik.values()))
+    kontrol("CSV: 19 yıl × 12 ay = 228 gözlem", len(satir) == 228 and len(yillik) == 19)
+    kontrol("CSV: ortalama H(i) = 1.699,38 kWh/m²", round(hi_y.mean(), 2) == g.PVGIS_GLOBINC_ORT, f"({hi_y.mean():.4f})")
+    kontrol("CSV: σ_iklim (ddof=1) = %3,1648", round(hi_y.std(ddof=1) / hi_y.mean(), 6) == g.PVGIS_IKLIM_SIGMA,
+            f"({hi_y.std(ddof=1) / hi_y.mean():.6f})")
+else:
+    print("NOT  PVGIS CSV dosyası bu klasörde yok; CSV'den yeniden hesaplama testleri atlandı")
 print("TOPLAM HATA:", hata)
