@@ -138,7 +138,7 @@ EMISYON_KAPSAM2 = 0.462          # tCO2-eşd./MWh = kgCO2-eşd./kWh
 # - Proje bazlı kaçınılan emisyon (CPBT, net azaltım, Sosyal NBD): güneş ve rüzgâr birleşik marjı
 #   CM = 0,75·OM + 0,25·BM = 0,75·0,7499 + 0,25·0,3192, ETKB-EVÇED-FRM-039 Rev.03 (CDM Tool 07). Tüm üretime uygulanır.
 EMISYON_BIRLESIK_MARJ = 0.6422   # tCO2/MWh = kgCO2/kWh
-OGRENCI_SAYISI = 5945            # ETÜ öğrenci sayısı (öğrenci başına emisyon göstergesi için)
+OGRENCI_SAYISI = 5876            # ETÜ öğrenci sayısı (öğrenci başına emisyon göstergesi için)
 BESS_LCE_T_PER_KWH = 0.085       # tCO2/kWh (85 kgCO2/kWh, LFP batarya; parametrik, kullanılabilir kWh'e uygulanır)
 
 # --- BATARYA (BESS): KULLANILABİLİR kWh TANIMI (Paket 3: NREL ATB/Cole vd. 2025, Fraunhofer ISE 2024) ---
