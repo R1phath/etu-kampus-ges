@@ -367,9 +367,7 @@ def simulasyon_hesapla(
     oztuk_artis=ENFLASYON,
     satis_artis=ENFLASYON,
     sure_sonu_dusus=None,
-    opex_carpan=1.0,
-    detay=True,
-    iko=True,
+    opex_carpan=1.0, kdv_orani=None, detay=True, iko=True,
 ):
     """
     Seçili kapasite, iş modeli ve parametrelere göre 25 yıllık nakit akışı ile NBD, İKO, EDYK, LCOE
@@ -398,10 +396,12 @@ def simulasyon_hesapla(
         vergi_orani = 0.0
     if sure_sonu_dusus is None:
         sure_sonu_dusus = PVSYST_VC2_SURE_SONU_DUSUS if inv_yenileme_modu == "pvsyst" else SURE_SONU_DUSUS
-    i_eff = iskonto * (1.0 - vergi_orani)
+    if kdv_orani is None:
+        kdv_orani = 0.20 if (is_modeli == 'kamu' and inv_yenileme_modu != 'pvsyst') else 0.0
+    i_eff = iskonto  # %100 öz kaynak (borçsuz proje): öz kaynak sermaye maliyeti
     oran = kwp / CAP_FULL
     inv = invertor_sec(kwp)
-    k = capex_carpan
+    k = capex_carpan * (1.0 + kdv_orani)
 
     # 1. CAPEX KIRILIMI
     capex_modul = panels * 120.00 * k
@@ -425,12 +425,12 @@ def simulasyon_hesapla(
 
     capex_pv = (capex_sabit + capex_inv_ekipman + capex_inv_kurulum + capex_modul + capex_sehpa
                 + capex_modul_kurulum + capex_diger_deg)
-    capex_bess = bess_kwh * bess_birim_fiyat
+    capex_bess = bess_kwh * bess_birim_fiyat * (1.0 + kdv_orani)
     capex_toplam = capex_pv + capex_bess
 
     # 2. OPEX (tam kampüste 1. yıl = 2.500 sabit + 29.778 değişken = 32.278 €)
-    opex_sabit = 2500.00 * opex_carpan
-    opex_deg = 29778.00 * oran * opex_carpan
+    opex_sabit = 2500.00 * opex_carpan * (1.0 + kdv_orani)
+    opex_deg = 29778.00 * oran * opex_carpan * (1.0 + kdv_orani)
     opex_bess = capex_bess * BESS_OPEX_ORANI
     opex_y1 = opex_sabit + opex_deg + opex_bess
 
@@ -467,9 +467,10 @@ def simulasyon_hesapla(
             satis = satis_y10 * (1.0 - sure_sonu_dusus) * ((1.0 - BOZUNUM) ** (yil - ALIM_SURESI))
         fatura = esolar_y1 * oztuk_tarifesi * f_boz * ((1.0 + oztuk_artis) ** (yil - 1))
         if is_modeli == "esco":
-            ppa = esolar_y1 * f_boz * ppa_fiyati * f_enf
+            ppa_yatirimci = ppa_fiyati / 1.20  # ESCO KDV mahsup eder; ETÜ KDV dâhil ppa_fiyati öder
+            ppa = esolar_y1 * f_boz * ppa_yatirimci * f_enf
             tasarruf = 0.0
-            univ = fatura - ppa
+            univ = fatura - (esolar_y1 * f_boz * ppa_fiyati * f_enf)
         else:
             ppa = 0.0
             tasarruf = fatura
