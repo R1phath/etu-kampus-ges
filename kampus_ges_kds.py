@@ -46,7 +46,7 @@ tum_binalar = {
     "Fen ve Spor Bilimleri Fakültesi": {"uygun": "Evet", "kwp": 116.58, "panel": 201, "lat": 39.92621, "lon": 41.24123, "not": "Yalnızca idari kanat."},
 
     "Spor Salonu": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92667, "lon": 41.24044, "not": "Kavisli (tonoz) çelik çatı; statik açıdan elverişsiz."},
-    "Tribün": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92537, "lon": 41.23610, "not": "Konsol çelik çatı; kar yükü altında göçme riski."},
+    "Tribün": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92537, "lon": 41.23610, "not": "Konsol çelik tribün çatısı; kar yükü taşıma kapasitesi belgelenmediği ve statik tahkik yapılmadığı için elverişsiz görüldü (TS EN 1991-1-3 tahkiki önerilir)."},
     "Cami": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92355, "lon": 41.23582, "not": "Kubbeli mimari; yerleşime uygun değil."},
     "Kız Yurdu": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92073, "lon": 41.22391, "not": "Bağımsız abonelik; kurumsal mahsuplaşma kapsamı dışında."},
     "Lojmanlar": {"uygun": "Hayır", "kwp": 0, "panel": 0, "lat": 39.92208, "lon": 41.21847, "not": "Bireysel mesken aboneliği; kurumsal mahsuplaşma kapsamı dışında."}
@@ -71,8 +71,35 @@ EUSER_PVSYST = 2_073_000.0   # kWh/yıl (PVsyst VC2 saatlik yük profili)
 OZGUL_VERIM = GEN_FULL / CAP_FULL  # kWh/kWp/yıl
 
 # Öz tüketim doygunluk eğrisi: tam kampüs üretiminde PVsyst E_Solar değerini birebir verir.
+# E_maks gerekçesi: sentetik yük profilinin güneşli gündüz saatlerindeki fiziksel talep tavanı
+#   261 hafta içi × 9 sa × 560 kW + 104 hafta sonu × 9 sa × 40 kW = 1.352.880 kWh (08:00–16:00 çekirdek);
+#   bahar/yaz 07:00 ve 17:00 omuz saatleriyle 1.404–1.455 MWh → 1.420 MWh (E_User'ın %68,5'i).
+#   Küçük sistemde eğrinin başlangıç eğimi E_maks·κ/GEN_FULL ≈ 0,86 (ilk kWh'lerin %86'sı anında tüketilir).
+# κ, E_maks ne olursa olsun tam kampüste E_Solar = 1.260.624 kWh verecek biçimde yeniden kalibre edilir;
+# E_maks yalnızca alt kümelerin (Shapley, bütçe) eğriliğini değiştirir → emax parametresiyle duyarlılık (E_MAKS_ARALIK).
 E_MAX_DAY = 1_420_000.0
 K_SAT = -np.log(1.0 - ESOLAR_FULL / E_MAX_DAY)
+# Fiziksel alt sınır: E_maks ≈ 1,373 GWh'nin altında eğrinin başlangıç eğimi 0,95'i aşar (üretimin %95'inden fazlası
+# anında tüketilemez); duyarlılık aralığı bu nedenle 1,38–1,60 GWh alınır.
+E_MAKS_ARALIK = (1_380_000.0, 1_600_000.0)
+
+
+def k_sat_hesapla(emax):
+    """Verilen E_maks için tam kampüs PVsyst E_Solar değerini birebir veren hız katsayısı κ."""
+    if emax <= ESOLAR_FULL:
+        raise ValueError("E_maks, tam kampüs öz tüketiminden (1.260.624 kWh) büyük olmalıdır")
+    return -np.log(1.0 - ESOLAR_FULL / emax)
+
+
+# --- AYLIK VERİLER (yük profili ölçekleme duyarlılığı ve BESS aylık çevrim kontrolü) ---
+AY_GUN = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+# ETÜ 2025 aylık elektrik faturaları (kWh); toplam 3.900.708 kWh (yıllık resmî kayıt 3.900.128,72 kWh, fark %0,015).
+FATURA_2025_AYLIK = (417334, 412887, 343137, 303441, 255153, 259832, 289204, 301407, 260697, 312922, 330293, 414401)
+# PVsyst VC2 sentetik yük profili aylık E_User (kWh); toplam 2.073.000.
+EUSER_AYLIK = (181560, 158880, 174960, 167400, 181560, 167400, 174960, 181560, 160800, 181560, 174000, 168360)
+# PVsyst VC2 aylık E_Solar ve E_Grid (kWh).
+ESOLAR_AYLIK_VC2 = (82945, 85642, 108783, 107012, 125018, 122076, 127576, 130766, 107664, 106718, 90132, 66292)
+EGRID_AYLIK_VC2 = (69662, 111692, 206846, 228701, 264300, 315245, 320956, 288086, 247368, 159459, 83568, 61479)
 
 # --- ÖZGÜL VERİM BELİRSİZLİĞİ: PVGIS-SARAH3 IŞINIM SERİSİ + PVsyst VC2 P50–P90 SİSTEM BELİRSİZLİKLERİ ---
 # İklim: PVGIS-SARAH3, 39,920° K / 41,240° D (ETÜ), 2005–2023 aylık H(i) serisi (8° eğim, 19 yıl × 12 ay = 228 gözlem).
@@ -112,7 +139,12 @@ SURE_SONU_DUSUS = 0.45
 PVSYST_VC2_SURE_SONU_DUSUS = 0.37
 # YEK-G belge birim fiyatı 0,05 €/MWh (eski 0,50): EPİAŞ YEK-G 2021–2026 işlemleri; güneş kaynaklı belge işlemi yok (Paket 2).
 YEKG_FIYATI = 0.05
-PPA_VARSAYILAN = 0.100           # €/kWh, ESCO/PPA ikili anlaşma birim fiyatı (parametrik)
+PPA_VARSAYILAN = 0.100           # €/kWh, ESCO/PPA ikili anlaşma birim fiyatı (ETÜ'nün ödediği, KDV dâhil)
+# KDV (KDVK Md. 1 ve 28 genel oran %20). Kamu/ETÜ iktisadi işletme değildir; yüklenilen KDV'yi indiremez (KDVK Md. 29),
+# bu nedenle Kamu ana senaryosunda CAPEX, OPEX, BESS ve yeniden yatırımlar KDV dâhil alınır (0,1200 €/kWh öz tüketim
+# değeri de KDV dâhildir → tutarlı taban). Ticari ve ESCO yatırımcısı KDV'yi indirir: maliyetler ve öz tüketim / PPA
+# geliri KDV hariç alınır. PVsyst mutabakat modu VC2 girdileri birebir yeniden üretilsin diye KDV'siz çalışır.
+KDV_ORANI = 0.20
 KVK_ZARAR_SURESI = 5             # KVK Md. 9: zarar en fazla 5 yıl mahsup edilir
 VUK_OMUR = 10                    # yıl, amortisman süresi (hurda değeri 0)
 
@@ -125,7 +157,11 @@ INVERTOR_KATALOGU = (
     ("Sunny Tripower X 15", 15, 1600.0, 400.0),
 )
 DC_AC_HEDEF = 1.12               # VC2 nominal güç oranı
+# İnvertör gömülü karbonu (baz): PVsyst VC2 veri tabanı 323 kgCO2/ünite (125 kWac) → 2,584 kgCO2/kWac.
+# Çapraz kontrol: SMA Sunny Highpower PEAK3 (150 kWac) Fraunhofer IBP LCA'sı, malzeme ve bileşen üretimi 903 kgCO2e
+# → ≈ 6,02 kgCO2/kWac (yalnızca malzeme/bileşen; montaj enerjisi ve taşıma hariç). Etkisi toplam LCE'nin < %0,2'sidir.
 INV_LCE_KG_PER_KW = 323.0 / 125.0
+INV_LCE_SMA_KG_PER_KW = 903.0 / 150.0
 
 # --- PVsyst VC2 GÖMÜLÜ KARBON (LCE) KALEMLERİ ---
 LCE_MODUL_FULL_T = 3833.068      # tCO2 (1.713 kgCO2/kWp)
@@ -349,6 +385,52 @@ def invertor_sec(kwp):
     }
 
 
+def aylik_olcekli_oz_tuketim(x_enerji, emax=E_MAX_DAY, k_sat=None):
+    """Yük profili ölçekleme duyarlılığı (yuk_profili = "fatura2025"). VC2 aylık E_Solar'ı yıllık doygunluk eğrisiyle
+    aynı κ altında aylara dağıtır (E_maks,m = E_Solar,m / (1 − e^(−κ)), Σ E_maks,m = E_maks) ve her ayın yükünü
+    s_m = Fatura_2025,m / E_User,m ile ölçekler. x_enerji: üretimin tam kampüs VC2 üretimine oranı.
+    Döndürür: (yıllık öz tüketim kWh, ölçekli yıllık yük kWh)."""
+    k = k_sat_hesapla(emax) if k_sat is None else k_sat
+    payda = 1.0 - np.exp(-k)
+    es_top = float(sum(ESOLAR_AYLIK_VC2))
+    gen_top = float(sum(ESOLAR_AYLIK_VC2) + sum(EGRID_AYLIK_VC2))
+    toplam = 0.0
+    for es_m, eg_m, fat_m, eu_m in zip(ESOLAR_AYLIK_VC2, EGRID_AYLIK_VC2, FATURA_2025_AYLIK, EUSER_AYLIK):
+        emax_m = es_m * (ESOLAR_FULL / es_top) / payda
+        gen_m = (es_m + eg_m) * (GEN_FULL / gen_top)
+        s_m = fat_m / eu_m
+        toplam += min(0.95 * gen_m * x_enerji, s_m * emax_m * (1.0 - np.exp(-k * x_enerji / s_m)))
+    return toplam, float(sum(FATURA_2025_AYLIK))
+
+
+def bess_aylik_cevrim_kontrolu(bess_kwh, kwp=CAP_FULL, yuk_profili="sentetik", rte=BESS_RTE):
+    """BESS 300 çevrim/yıl kabulünün aylık enerji dengesiyle sınanması (üst sınır). Her ay için ortalama günlük
+    gündüz fazlası (E_Grid,m / gün) ve gece talebi ((E_User,m − E_Solar,m) / gün) bataryayı en fazla
+    min(1; fazla/C; gece/(η·C)) tam çevrime sınırlar. Gün içi ve günler arası değişkenlik (bulutlu/karlı günler)
+    modellenmediğinden sonuç da bir üst sınırdır; gerçek çevrim sayısı saatlik OSOS verisiyle doğrulanmalıdır."""
+    if bess_kwh <= 0:
+        return None
+    oran = kwp / CAP_FULL
+    satirlar = []
+    for m in range(12):
+        gen_m = (ESOLAR_AYLIK_VC2[m] + EGRID_AYLIK_VC2[m]) * oran
+        s_m = FATURA_2025_AYLIK[m] / EUSER_AYLIK[m] if yuk_profili == "fatura2025" else 1.0
+        if yuk_profili == "fatura2025":
+            emax_m = ESOLAR_AYLIK_VC2[m] / (ESOLAR_FULL / E_MAX_DAY)
+            es_m = min(0.95 * gen_m, s_m * emax_m * (1.0 - np.exp(-K_SAT * oran / s_m)))
+        else:
+            es_m = ESOLAR_AYLIK_VC2[m] if abs(oran - 1.0) < 1e-9 else ESOLAR_AYLIK_VC2[m] / ESOLAR_FULL * \
+                min(GEN_FULL * oran * 0.95, E_MAX_DAY * (1.0 - np.exp(-K_SAT * oran)))
+        fazla_gun = max(0.0, gen_m - es_m) / AY_GUN[m]
+        gece_gun = max(0.0, s_m * EUSER_AYLIK[m] - es_m) / AY_GUN[m]
+        cevrim_gun = min(1.0, fazla_gun / bess_kwh, gece_gun / (rte * bess_kwh))
+        satirlar.append({"Ay": m + 1, "Gün": AY_GUN[m], "Günlük fazla (kWh)": fazla_gun,
+                         "Günlük gece talebi (kWh)": gece_gun, "Çevrim/gün (üst sınır)": cevrim_gun,
+                         "Aylık çevrim (üst sınır)": cevrim_gun * AY_GUN[m]})
+    df = pd.DataFrame(satirlar)
+    return {"tablo": df, "yillik_ust_sinir": float(df["Aylık çevrim (üst sınır)"].sum())}
+
+
 def simulasyon_hesapla(
     kwp,
     panels,
@@ -368,6 +450,7 @@ def simulasyon_hesapla(
     satis_artis=ENFLASYON,
     sure_sonu_dusus=None,
     opex_carpan=1.0, kdv_orani=None, detay=True, iko=True,
+    yuk_profili="sentetik", emax=None, bess_cevrim=None,
 ):
     """
     Seçili kapasite, iş modeli ve parametrelere göre 25 yıllık nakit akışı ile NBD, İKO, EDYK, LCOE
@@ -388,7 +471,21 @@ def simulasyon_hesapla(
       "ticari" -> öz tüketim tasarrufu gider azaltımı olarak matraha girer.
       "esco"   -> yatırımcı öz tüketilen enerjiyi ikili anlaşma (PPA) fiyatıyla üniversiteye satar;
                   üniversitenin kalan fatura tasarrufu ayrı izlenir.
-    Vergili modellerde iskonto, vergi sonrası sermaye maliyeti SM_VS = i × (1 − t) ile yapılır.
+    İskonto: proje %100 öz kaynakla (borçsuz) finanse edildiğinden borç faizi vergi kalkanı yoktur; vergi öncesi ve
+      vergi sonrası nakit akışları aynı öz kaynak sermaye maliyetiyle (r = i) indirgenir. (Eski sürümdeki
+      i × (1 − t) dönüşümü borç finansmanına özgü olduğundan kaldırılmıştır.)
+    kdv_orani:
+      None     -> Kamu modelinde (gerçekçi mod) KDV_ORANI (%20): CAPEX, OPEX, BESS ve yeniden yatırımlar KDV dâhil;
+                  Ticari/ESCO ve PVsyst mutabakat modunda 0. Ticari modelde öz tüketim tasarrufu, ESCO'da yatırımcının
+                  PPA geliri KDV hariç (÷ 1,20) alınır; ESCO'da ETÜ'nün tasarrufu KDV dâhil tarife ve PPA ile hesaplanır.
+    yuk_profili:
+      "sentetik"   -> PVsyst VC2 yıllık doygunluk eğrisi (2.073 MWh sentetik yük; baz, mutabakatlı).
+      "fatura2025" -> duyarlılık: VC2 aylık E_Solar profili, ETÜ 2025 aylık faturaları / sentetik aylık E_User oranıyla
+                      (s_m) ölçeklenmiş yük altında E_öz,m(x) = min(0,95·G_m·x, s_m·E_maks,m·(1 − e^(−κ·x/s_m))).
+                      (Saatlik öz tüketimin min(G, s·L) = s·min(G/s, L) homojenliğinden; yük biçiminin aynı kaldığı varsayılır.)
+    emax: doygunluk eğrisi üst asimptotu (kWh/yıl); None -> E_MAX_DAY. κ her değerde tam kampüs VC2 E_Solar'ı verecek
+      biçimde yeniden kalibre edilir.
+    bess_cevrim: yıllık tam eşdeğer çevrim; None -> BESS_YILLIK_CEVRIM (300, üst sınır kabulü).
     """
     if kwp <= 0:
         return None
@@ -397,7 +494,10 @@ def simulasyon_hesapla(
     if sure_sonu_dusus is None:
         sure_sonu_dusus = PVSYST_VC2_SURE_SONU_DUSUS if inv_yenileme_modu == "pvsyst" else SURE_SONU_DUSUS
     if kdv_orani is None:
-        kdv_orani = 0.20 if (is_modeli == 'kamu' and inv_yenileme_modu != 'pvsyst') else 0.0
+        kdv_orani = KDV_ORANI if (is_modeli == "kamu" and inv_yenileme_modu != "pvsyst") else 0.0
+    # Ticari (iktisadi işletme) KDV'yi indirir: öz tüketim tasarrufu KDV hariç birim değerle (0,1200 / 1,20 = 0,1000)
+    oztuk_net = oztuk_tarifesi / (1.0 + KDV_ORANI) if is_modeli == "ticari" else oztuk_tarifesi
+    bess_cevrim = BESS_YILLIK_CEVRIM if bess_cevrim is None else float(bess_cevrim)
     i_eff = iskonto  # %100 öz kaynak (borçsuz proje): öz kaynak sermaye maliyeti
     oran = kwp / CAP_FULL
     inv = invertor_sec(kwp)
@@ -437,13 +537,21 @@ def simulasyon_hesapla(
     # 3. ENERJİ: üretim, öz tüketim, şebekeye satış
     uretim_y1 = GEN_FULL * oran * verim_carpan
     x_enerji = uretim_y1 / GEN_FULL
-    esolar_baz = min(uretim_y1 * 0.95, E_MAX_DAY * (1.0 - np.exp(-K_SAT * x_enerji)))
+    emax_ = E_MAX_DAY if emax is None else float(emax)
+    k_sat = K_SAT if emax is None else k_sat_hesapla(emax_)
+    if yuk_profili == "sentetik":
+        esolar_baz = min(uretim_y1 * 0.95, emax_ * (1.0 - np.exp(-k_sat * x_enerji)))
+        euser_yil = EUSER_PVSYST
+    elif yuk_profili == "fatura2025":
+        esolar_baz, euser_yil = aylik_olcekli_oz_tuketim(x_enerji, emax_, k_sat)
+    else:
+        raise ValueError("yuk_profili 'sentetik' veya 'fatura2025' olmalıdır")
     egrid_baz = max(0.0, uretim_y1 - esolar_baz)
 
     if bess_kwh > 0 and egrid_baz > 0:
-        rte, dod, yillik_cevrim = BESS_RTE, BESS_DOD, BESS_YILLIK_CEVRIM
+        rte, dod, yillik_cevrim = BESS_RTE, BESS_DOD, bess_cevrim
         max_depolanan = bess_kwh * dod * yillik_cevrim
-        gece_ihtiyaci = max(0.0, EUSER_PVSYST - esolar_baz)
+        gece_ihtiyaci = max(0.0, euser_yil - esolar_baz)
         kaydirilan_giris = min(egrid_baz, max_depolanan, gece_ihtiyaci / rte)
         esolar_y1 = esolar_baz + kaydirilan_giris * rte
         egrid_y1 = egrid_baz - kaydirilan_giris
@@ -465,9 +573,9 @@ def simulasyon_hesapla(
             satis = egrid_y1 * satis_tarifesi * f_boz * ((1.0 + satis_artis) ** (yil - 1))
         else:
             satis = satis_y10 * (1.0 - sure_sonu_dusus) * ((1.0 - BOZUNUM) ** (yil - ALIM_SURESI))
-        fatura = esolar_y1 * oztuk_tarifesi * f_boz * ((1.0 + oztuk_artis) ** (yil - 1))
+        fatura = esolar_y1 * oztuk_net * f_boz * ((1.0 + oztuk_artis) ** (yil - 1))
         if is_modeli == "esco":
-            ppa_yatirimci = ppa_fiyati / 1.20  # ESCO KDV mahsup eder; ETÜ KDV dâhil ppa_fiyati öder
+            ppa_yatirimci = ppa_fiyati / (1.0 + KDV_ORANI)  # ESCO KDV'yi indirir; ETÜ KDV dâhil ppa_fiyati öder
             ppa = esolar_y1 * f_boz * ppa_yatirimci * f_enf
             tasarruf = 0.0
             univ = fatura - (esolar_y1 * f_boz * ppa_fiyati * f_enf)
@@ -599,6 +707,8 @@ def simulasyon_hesapla(
 
     return {
         "is_modeli": is_modeli, "vergi_orani": vergi_orani, "iskonto": iskonto, "iskonto_eff": i_eff,
+        "kdv_orani": kdv_orani, "yuk_profili": yuk_profili, "emax": emax_, "euser_yil": euser_yil,
+        "bess_cevrim": bess_cevrim, "esolar_baz": esolar_baz,
         "sure_sonu_dusus": sure_sonu_dusus,
         "inv_yenileme_modu": inv_yenileme_modu,
         "oran": oran, "inv_sayisi": inv["adet"], "inv_dagilim": inv["dagilim"],
@@ -619,6 +729,7 @@ def simulasyon_hesapla(
         "oztuketim_orani": (esolar_y1 / uretim_y1 * 100.0) if uretim_y1 > 0 else 0.0,
         "gsd": gsd, "msd": msd, "nbd": nbd, "ngd": nbd * faktor_f_p(i_eff, PROJE_OMRU),
         "edyg": gsd * ap_25, "edym": msd * ap_25, "edyk": nbd * ap_25, "lcoe": lcoe,
+        "lcoe_kdv_haric": lcoe / (1.0 + kdv_orani),
         "ivo": iko_hesapla(nakit) if iko else None, "ivo_vo": iko_hesapla(nakit_vo) if iko else None,
         "isaret_degisimi": isaret_degisimi(nakit),
         "roi": (nbd / capex_toplam) * 100.0 if capex_toplam > 0 else 0.0,
@@ -694,6 +805,29 @@ def butce_optimizasyonu(koal, butce, amac="nbd", topsis_c=None, kwp_listesi=None
     en_iyi = int(uygun[int(np.argmax(skor))])
     return {"maske": en_iyi, "nbd": float(koal["nbd"][en_iyi]), "capex": float(koal["capex"][en_iyi]),
             "kwp": float(koal["kwp"][en_iyi]), "skor": float(np.max(skor)), "uygun_sayisi": int(len(uygun))}
+
+
+def yakin_optimum_kumeler(koal, butce, tolerans=0.01, bina_adlari=None):
+    """Bütçe altında NBD'si en iyi kümenin (1 − tolerans) katından büyük olan tüm alternatif kümeler (tek düzlem ve
+    doygunluk eğrisi yaklaşıklıklarının karar üzerindeki etkisini göstermek için). Döndürür: küme sayısı, her binanın
+    bu kümelerde yer alma sıklığı ve NBD'ye göre sıralı liste."""
+    n = koal["n"]
+    bina_adlari = UYGUN_BINALAR if bina_adlari is None else bina_adlari
+    maskeler = np.arange(1, 1 << n)
+    uygun = maskeler[koal["capex"][1:] <= butce + 1e-6]
+    if len(uygun) == 0:
+        return None
+    nbd_u = koal["nbd"][uygun]
+    en_iyi = float(nbd_u.max())
+    esik = en_iyi - abs(en_iyi) * tolerans
+    secili = uygun[nbd_u >= esik]
+    sira = secili[np.argsort(-koal["nbd"][secili])]
+    sik = {b: int(sum(1 for m in secili if m >> i & 1)) for i, b in enumerate(bina_adlari)}
+    liste = [{"Bina kümesi": ", ".join(maske_binalar(int(m), bina_adlari)), "Bina sayısı": bin(int(m)).count("1"),
+              "CAPEX (€)": float(koal["capex"][m]), "NBD (€)": float(koal["nbd"][m]),
+              "Optimuma göre fark (%)": (float(koal["nbd"][m]) - en_iyi) / abs(en_iyi) * 100.0} for m in sira]
+    return {"sayi": int(len(secili)), "en_iyi_nbd": en_iyi, "esik": esik, "bina_sikligi": sik,
+            "liste": pd.DataFrame(liste)}
 
 
 def etkin_sinir(koal):
@@ -975,7 +1109,8 @@ def basabas_analizi(res):
 def invertor_yenileme_vergi_analizi(inv_p, degerlendirme_yili, eski_yillik_masraf, yeni_yillik_masraf,
                                     piyasa_hurda_orani, vergi_orani, i_vo, n_analiz=12):
     """Mevcut invertör grubunu elde tutma ile aday invertörle yenileme kararını vergi öncesi ve vergi sonrası
-    (sermaye kaybı/kazancı ve amortisman kalkanı dahil) Artımlı İKO ve EDYM ile karşılaştırır.
+    (sermaye kaybı/kazancı ve amortisman kalkanı dahil) Artımlı İKO ve EDYM ile karşılaştırır. Ana modelle tutarlı
+    olarak vergi sonrası EDYM de öz kaynak sermaye maliyetiyle (i) hesaplanır.
     Aday invertörün EDYM'si ve analiz ufku aynı ekonomik ömür (n_analiz) ile hesaplanır."""
     ap_eski_ilk = inv_p / VUK_OMUR
     birikmis_ap = min(degerlendirme_yili, VUK_OMUR) * ap_eski_ilk
@@ -991,7 +1126,7 @@ def invertor_yenileme_vergi_analizi(inv_p, degerlendirme_yili, eski_yillik_masra
     edym_a_vo = piyasa_eski_t0 * faktor_a_p(i_vo, n_analiz) + eski_yillik_masraf
     edym_b_vo = inv_p * faktor_a_p(i_vo, n_analiz) + yeni_yillik_masraf
 
-    i_vs = i_vo * (1.0 - vergi_orani)
+    i_vs = i_vo  # %100 öz kaynak: vergi sonrası akışlar da öz kaynak sermaye maliyetiyle indirgenir (borç kalkanı yok)
     sermaye_farki = dd_eski - piyasa_eski_t0
     vergi_etkisi_t0 = sermaye_farki * vergi_orani
     vsd_eski_t0 = piyasa_eski_t0 + vergi_etkisi_t0
@@ -1018,7 +1153,8 @@ def invertor_yenileme_vergi_analizi(inv_p, degerlendirme_yili, eski_yillik_masra
     }
 
 
-def karbon_bilancosu(res, bess_kwh, ogrenci=OGRENCI_SAYISI, ef_oz=None, ef_veris=None, ef_kapsam2=None):
+def karbon_bilancosu(res, bess_kwh, ogrenci=OGRENCI_SAYISI, ef_oz=None, ef_veris=None, ef_kapsam2=None,
+                     inv_lce_kg_per_kw=INV_LCE_KG_PER_KW):
     """PVsyst VC2 LCE kalemlerinin kapasiteye ölçeklenmesi ve bozunumlu karbon göstergeleri (tCO2).
 
     İki ayrı resmî ETKB-EVÇED 2024 emisyon faktörü kullanılır:
@@ -1038,7 +1174,7 @@ def karbon_bilancosu(res, bess_kwh, ogrenci=OGRENCI_SAYISI, ef_oz=None, ef_veris
     modul_lce = LCE_MODUL_FULL_T * oran
     sehpa_kg = SEHPA_KG_FULL * oran
     sehpa_lce = LCE_SEHPA_FULL_T * oran
-    inv_lce = res["inv_toplam_kw"] * INV_LCE_KG_PER_KW / 1000.0
+    inv_lce = res["inv_toplam_kw"] * inv_lce_kg_per_kw / 1000.0
     bess_lce = bess_kwh * BESS_LCE_T_PER_KWH
     toplam_lce = modul_lce + sehpa_lce + inv_lce + bess_lce
     A = res["yillik"]
@@ -1079,15 +1215,19 @@ UYGUN_PANEL = [tum_binalar[b]["panel"] for b in UYGUN_BINALAR]
 
 
 @st.cache_data(show_spinner="Bina koalisyonları hesaplanıyor (2.047 alt küme)...")
-def koalisyon_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati):
+def koalisyon_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati,
+                       yuk_profili="sentetik", emax=None):
     return koalisyon_degerleri(UYGUN_KWP, UYGUN_PANEL, iskonto=iskonto, vergi_orani=vergi_orani,
                                amortisman_yontemi=amortisman_yontemi, is_modeli=is_modeli,
-                               inv_yenileme_modu=inv_yenileme_modu, ppa_fiyati=ppa_fiyati, bess_kwh=0.0)
+                               inv_yenileme_modu=inv_yenileme_modu, ppa_fiyati=ppa_fiyati, bess_kwh=0.0,
+                               yuk_profili=yuk_profili, emax=emax)
 
 
 @st.cache_data(show_spinner=False)
-def shapley_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati):
-    koal = koalisyon_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati)
+def shapley_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati,
+                     yuk_profili="sentetik", emax=None):
+    koal = koalisyon_onbellek(iskonto, vergi_orani, amortisman_yontemi, is_modeli, inv_yenileme_modu, ppa_fiyati,
+                              yuk_profili, emax)
     return shapley_hesapla(UYGUN_BINALAR, UYGUN_KWP, UYGUN_PANEL, koal=koal)
 
 
@@ -1213,19 +1353,21 @@ iskonto_orani = iskonto_yuzde / 100.0
 
 if is_modeli == "kamu":
     vergi_yuzde = 0
-    st.sidebar.caption("Kamu modelinde kurumlar vergisi uygulanmaz; sermaye maliyeti = %{:.2f}.".format(iskonto_yuzde))
+    st.sidebar.caption("Kamu modelinde kurumlar vergisi uygulanmaz; sermaye maliyeti = %{:.2f}. Gerçekçi modda CAPEX, "
+                       "OPEX, BESS ve yenilemeler %{:.0f} KDV dâhildir (kamu KDV'yi indiremez; 0,1200 €/kWh öz tüketim "
+                       "değeri de KDV dâhildir).".format(iskonto_yuzde, KDV_ORANI * 100))
 else:
     vergi_yuzde = st.sidebar.slider(
         "Kurumlar Vergisi Oranı (%)", min_value=5, max_value=40, value=25, step=5,
         help="Varsayılan %25 (KVK Md. 32 genel oran)."
     )
 vergi_orani = vergi_yuzde / 100.0
-iskonto_eff = iskonto_orani * (1.0 - vergi_orani)
+iskonto_eff = iskonto_orani  # %100 öz kaynak (borçsuz): vergi sonrası akışlar da öz kaynak maliyetiyle indirgenir
 if vergi_orani > 0:
     st.sidebar.caption(
-        f"Vergi sonrası sermaye maliyeti: SM_VS = i × (1 − t) = %{iskonto_yuzde:.2f} × (1 − {vergi_orani:.2f}) "
-        f"= **%{iskonto_eff * 100:.3f}**. Vergi sonrası NBD ve geri ödeme bu oranla iskontolanır; "
-        f"vergi sonrası İKO bu orana göre değerlendirilir."
+        f"Proje %100 öz kaynakla (borçsuz) finanse edildiğinden faiz vergi kalkanı yoktur; vergi sonrası nakit akışları "
+        f"da öz kaynak sermaye maliyetiyle (**%{iskonto_yuzde:.2f}**) indirgenir ve vergi sonrası İKO bu orana göre "
+        f"değerlendirilir. KDV indirilebildiği için maliyetler ve öz tüketim değeri (0,1000 €/kWh) KDV hariçtir."
     )
 
 ppa_fiyati = st.sidebar.slider(
@@ -1312,9 +1454,28 @@ MC_DAGILIM = dict(MC_VARSAYILAN, capex_min=mc_capex_min, capex_max=mc_capex_max,
 with st.sidebar.expander("Aşamalandırma ayarları"):
     faz1_butce = st.slider("1. Faz yatırım bütçesi (€)", 300_000, 1_300_000, 600_000, 25_000)
 
+with st.sidebar.expander("Model varsayımları (duyarlılık)"):
+    yuk_secim = st.radio(
+        "Yük profili", ("Sentetik (PVsyst VC2, 2.073 MWh) — baz", "2025 aylık faturalarla ölçekli (3.900 MWh)"),
+        help=("Baz: PVsyst VC2 saatlik sentetik profilinden kalibre edilen yıllık doygunluk eğrisi (mutabakatlı, ihtiyatlı). "
+              "Ölçekli: VC2 aylık öz tüketim profili, ETÜ 2025 aylık faturası / sentetik aylık yük oranıyla ölçeklenir; "
+              "yük biçiminin aynı kaldığı varsayılır. Saatlik OSOS verisi gelene kadar duyarlılık senaryosudur."))
+    yuk_kod = "sentetik" if yuk_secim.startswith("Sentetik") else "fatura2025"
+    emax_mwh = st.slider(
+        "Doygunluk üst asimptotu E_maks (MWh/yıl)", int(E_MAKS_ARALIK[0] / 1000), int(E_MAKS_ARALIK[1] / 1000),
+        int(E_MAX_DAY / 1000), 10,
+        help=("Baz 1.420 MWh: sentetik profilin güneşli gündüz saatleri talep tavanı (E_User'ın %68,5'i). κ her değerde tam "
+              "kampüs VC2 öz tüketimini (1.260.624 kWh) verecek biçimde yeniden kalibre edilir; yalnız alt kümeler değişir."))
+    emax_kod = None if emax_mwh * 1000 == E_MAX_DAY else float(emax_mwh * 1000)
+    bess_cevrim_sec = st.slider(
+        "BESS yıllık tam eşdeğer çevrim", 150, 365, int(BESS_YILLIK_CEVRIM), 25,
+        help=("Baz 300 çevrim/yıl bir üst sınır kabulüdür: Erzurum kış aylarında ve bulutlu/karlı günlerde gündüz fazlası "
+              "sınırlıdır. Saatlik OSOS verisiyle doğrulanmalıdır."))
+
 ORTAK = dict(
     inv_yenileme_modu=inv_mod_kod, iskonto=iskonto_orani, vergi_orani=vergi_orani,
-    amortisman_yontemi=amort_kod, is_modeli=is_modeli, ppa_fiyati=ppa_fiyati
+    amortisman_yontemi=amort_kod, is_modeli=is_modeli, ppa_fiyati=ppa_fiyati,
+    yuk_profili=yuk_kod, emax=emax_kod, bess_cevrim=float(bess_cevrim_sec)
 )
 ref_vergi_orani = vergi_orani if vergi_orani > 0 else 0.25
 ref_vergi_yuzde = int(round(ref_vergi_orani * 100))
@@ -1345,7 +1506,7 @@ else:
 TABAN_KW = dict(kwp=gecerli_kapasite, panels=toplam_panel, bess_kwh=float(bess_kapasite),
                 bess_birim_fiyat=float(bess_birim_cost), **ORTAK)
 TABAN_OGELER = tuple(sorted(TABAN_KW.items()))
-KOAL_ANAHTAR = (iskonto_orani, vergi_orani, amort_kod, is_modeli, inv_mod_kod, ppa_fiyati)
+KOAL_ANAHTAR = (iskonto_orani, vergi_orani, amort_kod, is_modeli, inv_mod_kod, ppa_fiyati, yuk_kod, emax_kod)
 
 
 def aktif_mc():
@@ -1368,10 +1529,14 @@ with col_logo:
 
 
 def model_ozeti_satiri():
-    vergi_txt = "vergi yok" if vergi_orani == 0 else f"kurumlar vergisi %{vergi_yuzde}, SM_VS = %{iskonto_eff * 100:.3f}"
+    vergi_txt = "vergi yok" if vergi_orani == 0 else f"kurumlar vergisi %{vergi_yuzde}, öz kaynak SM"
+    kdv_txt = (f"KDV dâhil (%{KDV_ORANI * 100:.0f})" if (is_modeli == "kamu" and inv_mod_kod == "gercek")
+               else "KDV hariç")
     inv_txt = "gerçekçi yenileme" if inv_mod_kod == "gercek" else "PVsyst VC2 mutabakat modu"
-    return (f"İş modeli: **{IS_MODELI_ADLARI[is_modeli]}** | SM = %{iskonto_yuzde:.2f} ({vergi_txt}) | "
-            f"İnvertör: {inv_txt} | BESS: {bess_kapasite:,} kWh")
+    yuk_txt = "" if yuk_kod == "sentetik" else " | Yük: 2025 faturalarıyla ölçekli"
+    emax_txt = "" if emax_kod is None else f" | E_maks = {emax_mwh:,} MWh"
+    return (f"İş modeli: **{IS_MODELI_ADLARI[is_modeli]}** | SM = %{iskonto_yuzde:.2f} ({vergi_txt}) | {kdv_txt} | "
+            f"İnvertör: {inv_txt} | BESS: {bess_kapasite:,} kWh{yuk_txt}{emax_txt}")
 
 
 # ==============================================================================
@@ -1737,7 +1902,7 @@ elif gorunum == "Mühendislik Ekonomisi":
 
             # --- BİNA BAZLI KATKI: TEKİL, SON-GİREN, SHAPLEY ---
             st.markdown("#### 🏢 Bina Bazlı Değer Katkısı: Tekil Kurulum, Marjinal Katkı ve Shapley Değeri")
-            sh = shapley_onbellek(iskonto_orani, vergi_orani, amort_kod, is_modeli, inv_mod_kod, ppa_fiyati)
+            sh = shapley_onbellek(*KOAL_ANAHTAR)
             satirlar = []
             for i, b_adi in enumerate(UYGUN_BINALAR):
                 b = tum_binalar[b_adi]
@@ -1810,6 +1975,19 @@ elif gorunum == "Mühendislik Ekonomisi":
             k1.metric("Ek Yatırım (B − A)", f"{ek_yatirim:,.0f} €")
             k2.metric("Artımlı NBD (ΔNBD)", f"{delta_nbd:+,.0f} €")
             k3.metric("Artımlı İKO (ΔİKO)", fmt_iko(delta_iko), f"SM: %{sm * 100:.2f}")
+            if bess_kapasite > 0:
+                bk = bess_aylik_cevrim_kontrolu(float(bess_kapasite), kwp=gecerli_kapasite, yuk_profili=yuk_kod)
+                with st.expander(f"BESS çevrim kabulünün aylık kontrolü (üst sınır ≈ {bk['yillik_ust_sinir']:,.0f} çevrim/yıl)"):
+                    st.markdown(
+                        f"Model {bess_cevrim_sec} tam eşdeğer çevrim/yıl kullanır. Aylık ortalama günlük gündüz fazlası ve gece "
+                        f"talebiyle sınırlanan çevrim sayısı yıllık **≈ {bk['yillik_ust_sinir']:,.0f}** çıkar; bulutlu/karlı günler "
+                        f"ve gün içi değişkenlik modellenmediğinden gerçek değer bunun da altındadır. Bu nedenle BESS sonuçları "
+                        f"bataryanın faydasını üstten tahmin eder.")
+                    dfb = bk["tablo"].copy()
+                    for c in ("Günlük fazla (kWh)", "Günlük gece talebi (kWh)", "Aylık çevrim (üst sınır)"):
+                        dfb[c] = dfb[c].map(lambda v: f"{v:,.0f}")
+                    dfb["Çevrim/gün (üst sınır)"] = dfb["Çevrim/gün (üst sınır)"].map(lambda v: f"{v:.2f}")
+                    st.markdown(tablo_html(dfb), unsafe_allow_html=True)
             if isaret_degisimi(fark_na) > 1:
                 st.caption("Not: Fark akışında birden fazla işaret değişimi vardır; ΔİKO tekil olmayabilir, karar NBD ile teyit edilmelidir.")
 
@@ -1970,11 +2148,12 @@ elif gorunum == "Mühendislik Ekonomisi":
                     f"Aktif model vergisizdir. Vergi sonrası karşılaştırmalar referans olarak **%{ref_vergi_yuzde}** kurumlar "
                     f"vergisi ve ticari öz tüketim modeliyle gösterilir."
                 )
-            i_ref_vs = iskonto_orani * (1.0 - ref_vergi_orani)
+            i_ref_vs = iskonto_orani  # %100 öz kaynak: vergi sonrası da öz kaynak sermaye maliyeti
+            amort_taban = res["capex_toplam"] / (1.0 + res["kdv_orani"])  # vergili işletme KDV'yi indirir
 
-            da_p, da_dd = amortisman_programi(res["capex_toplam"], VUK_OMUR, "Doğrusal (DA)")
-            ytaa_p, ytaa_dd = amortisman_programi(res["capex_toplam"], VUK_OMUR, "YTAA")
-            karma_p, karma_dd = amortisman_programi(res["capex_toplam"], VUK_OMUR, "Karma")
+            da_p, da_dd = amortisman_programi(amort_taban, VUK_OMUR, "Doğrusal (DA)")
+            ytaa_p, ytaa_dd = amortisman_programi(amort_taban, VUK_OMUR, "YTAA")
+            karma_p, karma_dd = amortisman_programi(amort_taban, VUK_OMUR, "Karma")
             bd = lambda p: sum(x / ((1.0 + i_ref_vs) ** (t + 1)) for t, x in enumerate(p))
             a1, a2, a3 = st.columns(3)
             a1.metric("Vergi kalkanı BD — DA", f"{ref_vergi_orani * bd(da_p):,.0f} €", "Standart")
@@ -1983,16 +2162,16 @@ elif gorunum == "Mühendislik Ekonomisi":
             a3.metric("Vergi kalkanı BD — Karma", f"{ref_vergi_orani * bd(karma_p):,.0f} €",
                       f"+{ref_vergi_orani * (bd(karma_p) - bd(da_p)):,.0f} €")
             st.info(
-                f"Üç yöntem de 10 yılda aynı toplam tutarı (**{res['capex_toplam']:,.0f} €**) giderleştirir; ilk yıllarda daha "
+                f"Üç yöntem de 10 yılda aynı toplam tutarı (**{amort_taban:,.0f} €**, KDV hariç) giderleştirir; ilk yıllarda daha "
                 f"yüksek pay ayıran yöntemler vergi ödemelerini öteleyerek daha yüksek bugünkü değerli vergi kalkanı sağlar "
-                f"(t = %{ref_vergi_yuzde}, SM_VS = %{i_ref_vs * 100:.3f}). Uygulamada izin verilen yöntemler arasında en avantajlısı "
+                f"(t = %{ref_vergi_yuzde}, SM = %{i_ref_vs * 100:.3f}). Uygulamada izin verilen yöntemler arasında en avantajlısı "
                 f"azalan bakiyelerden doğrusala geçişli karma yöntemdir; YTAA teorik karşılaştırma amacıyla gösterilmiştir."
             )
             fig_dd = go.Figure()
             y_am = list(range(0, 11))
-            fig_dd.add_trace(go.Scatter(x=y_am, y=[res["capex_toplam"]] + da_dd, mode="lines+markers", name="Doğrusal (DA)"))
-            fig_dd.add_trace(go.Scatter(x=y_am, y=[res["capex_toplam"]] + ytaa_dd, mode="lines+markers", name="YTAA"))
-            fig_dd.add_trace(go.Scatter(x=y_am, y=[res["capex_toplam"]] + karma_dd, mode="lines+markers", name="Karma"))
+            fig_dd.add_trace(go.Scatter(x=y_am, y=[amort_taban] + da_dd, mode="lines+markers", name="Doğrusal (DA)"))
+            fig_dd.add_trace(go.Scatter(x=y_am, y=[amort_taban] + ytaa_dd, mode="lines+markers", name="YTAA"))
+            fig_dd.add_trace(go.Scatter(x=y_am, y=[amort_taban] + karma_dd, mode="lines+markers", name="Karma"))
             fig_dd.update_layout(title="Defter Değeri Eğrileri (10 yıl)", xaxis_title="Yıl", yaxis_title="Defter değeri (€)",
                                  height=330, margin=dict(t=40, b=10, l=10, r=10))
             st.plotly_chart(fig_dd, **GENIS)
@@ -2008,12 +2187,12 @@ elif gorunum == "Mühendislik Ekonomisi":
             iko_vs = r_vs["ivo"]
             v1, v2, v3, v4 = st.columns(4)
             v1.metric("Vergi Öncesi İKO", fmt_iko(iko_vo), f"SM = %{iskonto_yuzde:.2f}")
-            v2.metric(f"Vergi Sonrası İKO (%{ref_vergi_yuzde})", fmt_iko(iko_vs), f"SM_VS = %{i_ref_vs * 100:.3f}")
+            v2.metric(f"Vergi Sonrası İKO (%{ref_vergi_yuzde})", fmt_iko(iko_vs), f"SM = %{i_ref_vs * 100:.3f}")
             v3.metric("Amortisman Vergi Kalkanı (nominal)", f"{r_vs['vergi_kalkani_top']:,.0f} €", amort_secim)
-            v4.metric("Vergi Kalkanı Bugünkü Değeri", f"{r_vs['vergi_kalkani_pv']:,.0f} €", f"SM_VS = %{i_ref_vs * 100:.3f}")
+            v4.metric("Vergi Kalkanı Bugünkü Değeri", f"{r_vs['vergi_kalkani_pv']:,.0f} €", f"SM = %{i_ref_vs * 100:.3f}")
             st.caption(
-                f"Vergi öncesi İKO, vergi öncesi sermaye maliyetiyle (i); vergi sonrası İKO ise SM_VS = i × (1 − t) ile "
-                f"karşılaştırılır. Model: {IS_MODELI_ADLARI[vs_model]}. Zarar mahsubu KVK Md. 9 uyarınca en fazla 5 yıl "
+                f"Vergi öncesi ve vergi sonrası İKO aynı öz kaynak sermaye maliyetiyle (i) karşılaştırılır (%100 öz kaynak, "
+                f"borç faizi vergi kalkanı yok). Model: {IS_MODELI_ADLARI[vs_model]}. Zarar mahsubu KVK Md. 9 uyarınca en fazla 5 yıl "
                 f"(süresi dolan zarar: {r_vs['suresi_dolan_zarar']:,.0f} €)."
             )
             if iko_vo is not None and iko_vs is not None:
@@ -2022,13 +2201,13 @@ elif gorunum == "Mühendislik Ekonomisi":
                 if kabul_vo and not kabul_vs:
                     st.error(
                         f"**Kritik Karar Uyarısı:** Vergi öncesi İKO (%{iko_vo * 100:.2f}) sermaye maliyetini (%{iskonto_yuzde:.2f}) "
-                        f"aşarken, vergi sonrası İKO (%{iko_vs * 100:.2f}) vergi sonrası sermaye maliyetinin (%{i_ref_vs * 100:.3f}) "
+                        f"aşarken, vergi sonrası İKO (%{iko_vs * 100:.2f}) öz kaynak sermaye maliyetinin (%{i_ref_vs * 100:.3f}) "
                         f"altında kalmaktadır. Vergiye tabi bir yatırımcı için proje bu koşullarda reddedilmelidir."
                     )
                 elif kabul_vs:
                     st.success(
                         f"**Vergi Sonrası Değerlendirme:** %{ref_vergi_yuzde} kurumlar vergisi ve {amort_secim} amortisman sonrası "
-                        f"İKO %{iko_vo * 100:.2f}'den %{iko_vs * 100:.2f}'ye gerilemekte, ancak vergi sonrası sermaye maliyetinin "
+                        f"İKO %{iko_vo * 100:.2f}'den %{iko_vs * 100:.2f}'ye gerilemekte, ancak öz kaynak sermaye maliyetinin "
                         f"(%{i_ref_vs * 100:.3f}) üzerinde kalmaktadır. Amortisman, bugünkü değerle **{r_vs['vergi_kalkani_pv']:,.0f} €** "
                         f"vergi kalkanı sağlar; yatırım vergiye tabi bir yatırımcı için de kabul edilebilirdir."
                     )
@@ -2047,7 +2226,7 @@ elif gorunum == "Mühendislik Ekonomisi":
             fig_vs.add_hline(y=0, line_dash="dash", line_color="red")
             fig_vs.add_vline(x=iskonto_yuzde, line_dash="dot", line_color="gray", annotation_text=f"SM (%{iskonto_yuzde:.2f})")
             fig_vs.add_vline(x=i_ref_vs * 100.0, line_dash="dot", line_color="orange",
-                             annotation_text=f"SM_VS (%{i_ref_vs * 100:.2f})", annotation_position="bottom right")
+                             annotation_text=f"SM (%{i_ref_vs * 100:.2f})", annotation_position="bottom right")
             fig_vs.update_layout(title="Vergi Öncesi ve Vergi Sonrası NBD(i) Eğrileri", xaxis_title="İskonto oranı (%)",
                                  yaxis_title="NBD (€)", height=360, margin=dict(t=45, b=10, l=10, r=10))
             st.plotly_chart(fig_vs, **GENIS)
@@ -2074,7 +2253,7 @@ elif gorunum == "Mühendislik Ekonomisi":
             for ad, kod in (("Doğrusal (DA)", "Doğrusal (DA)"), ("Karma (Azalan Bakiyeler → DA)", "Karma"), ("YTAA (teorik)", "YTAA")):
                 rr = simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli=vs_model, vergi_orani=ref_vergi_orani,
                                         amortisman_yontemi=kod, **kw_temel)
-                karsi.append({"Amortisman": ad, "NBD @ SM_VS (€)": f"{rr['nbd']:,.0f}", "Vergi Sonrası İKO": fmt_iko(rr["ivo"]),
+                karsi.append({"Amortisman": ad, "NBD @ SM (€)": f"{rr['nbd']:,.0f}", "Vergi Sonrası İKO": fmt_iko(rr["ivo"]),
                               "İskontolu Geri Ödeme": fmt_gos(rr["gos_isk"]), "Toplam Vergi (€)": f"{rr['toplam_vergi']:,.0f}",
                               "Vergi Kalkanı BD (€)": f"{rr['vergi_kalkani_pv']:,.0f}"})
             st.markdown(tablo_html(pd.DataFrame(karsi)), unsafe_allow_html=True)
@@ -2091,7 +2270,7 @@ elif gorunum == "Mühendislik Ekonomisi":
                 f"(**{ppa_fiyati:.3f} €/kWh**, yıllık %{ENFLASYON * 100:.0f} artış) üniversiteye satar, fazlasını şebekeye satar. "
                 f"Üniversite yatırım yapmaz; perakende birim maliyet ile anlaşma fiyatı arasındaki farkı tasarruf eder."
             )
-            st.caption(f"Vergili modellerde kurumlar vergisi %{ref_vergi_yuzde}, SM_VS = %{i_ref_vs * 100:.3f}; üniversite tasarrufu SM = %{iskonto_yuzde:.2f} ile iskontolanır.")
+            st.caption(f"Vergili modellerde kurumlar vergisi %{ref_vergi_yuzde}, SM = %{i_ref_vs * 100:.3f}; üniversite tasarrufu SM = %{iskonto_yuzde:.2f} ile iskontolanır.")
             r_kamu = simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli="kamu", amortisman_yontemi=amort_kod, **kw_temel)
             r_tic = simulasyon_hesapla(gecerli_kapasite, toplam_panel, is_modeli="ticari", vergi_orani=ref_vergi_orani,
                                        amortisman_yontemi=amort_kod, **kw_temel)
@@ -2112,7 +2291,7 @@ elif gorunum == "Mühendislik Ekonomisi":
             )
 
             e1, e2, e3, e4 = st.columns(4)
-            e1.metric("ESCO Vergi Sonrası İKO", fmt_iko(r_esc["ivo"]), f"SM_VS = %{r_esc['iskonto_eff'] * 100:.3f}")
+            e1.metric("ESCO Vergi Sonrası İKO", fmt_iko(r_esc["ivo"]), f"SM = %{r_esc['iskonto_eff'] * 100:.3f}")
             e2.metric("ESCO NBD", f"{r_esc['nbd']:,.0f} €")
             e3.metric("Üniversite 25 Yıllık Net Tasarruf (nominal)", f"{r_esc['univ_toplam']:,.0f} €")
             e4.metric("Üniversite Net Tasarrufu (BD)", f"{r_esc['univ_nbd']:,.0f} €", f"Kamu modeli NBD: {r_kamu['nbd']:,.0f} €")
@@ -2198,13 +2377,25 @@ elif gorunum == "Mühendislik Ekonomisi":
             with yp3:
                 hurda_pct = st.slider("Mevcut invertör ikinci el / hurda değeri (%)", 0.0, 15.0, 5.0, 1.0)
 
-            satir = res["tablo"].iloc[min(deg_yili, 25)]
+            # Vergi etkisi vergiye tabi (KDV'yi indiren) referans işletme için hesaplanır: aktif model Kamu ise Ticari
+            # öz tüketim modeli (KDV hariç ekipman bedeli ve 0,1000 €/kWh öz tüketim değeri) referans alınır.
+            if res["is_modeli"] == "kamu":
+                r_ref_inv = simulasyon_hesapla(gecerli_kapasite, toplam_panel, bess_kwh=bess_kapasite,
+                                               bess_birim_fiyat=bess_birim_cost,
+                                               **{**ORTAK, "is_modeli": "ticari", "vergi_orani": ref_vergi_orani})
+            else:
+                r_ref_inv = res
+            inv_p_vs = r_ref_inv["capex_inv_ekipman"] + r_ref_inv["capex_inv_kurulum"]
+            satir = r_ref_inv["tablo"].iloc[min(deg_yili, 25)]
             yillik_gelir_baz = float(satir["Elektrik Satışı"] + satir["Fatura Değeri (Tarife)"])
-            yeni_inv_masraf = inv_p * yeni_bakim
-            eski_inv_masraf = inv_p * eski_bakim + yillik_gelir_baz * (durus_kaybi_pct / 100.0) + inv_p * INV_SIGORTA_ORANI
+            yeni_inv_masraf = inv_p_vs * yeni_bakim
+            eski_inv_masraf = inv_p_vs * eski_bakim + yillik_gelir_baz * (durus_kaybi_pct / 100.0) + inv_p_vs * INV_SIGORTA_ORANI
+            if res["is_modeli"] == "kamu" and res["kdv_orani"] > 0:
+                st.caption(f"Vergi karşılaştırması KDV'yi indiren referans ticari işletme için yapılır: aday yatırım "
+                           f"{inv_p_vs:,.0f} € (KDV hariç).")
 
             ya = invertor_yenileme_vergi_analizi(
-                inv_p=inv_p, degerlendirme_yili=deg_yili, eski_yillik_masraf=eski_inv_masraf,
+                inv_p=inv_p_vs, degerlendirme_yili=deg_yili, eski_yillik_masraf=eski_inv_masraf,
                 yeni_yillik_masraf=yeni_inv_masraf, piyasa_hurda_orani=hurda_pct / 100.0,
                 vergi_orani=ref_vergi_orani, i_vo=iskonto_orani, n_analiz=n_omur
             )
@@ -2222,7 +2413,7 @@ elif gorunum == "Mühendislik Ekonomisi":
             st.markdown(tablo_html(pd.DataFrame([
                 {"Analiz": f"Vergi öncesi (SM = %{iskonto_yuzde:.2f})", "Mevcut EDYM (€/yıl)": f"{ya['edym_a_vo']:,.0f}",
                  "Aday EDYM (€/yıl)": f"{ya['edym_b_vo']:,.0f}", "ΔİKO": fmt_iko(ya["delta_ivo_vo"]), "Karar": karar_vo},
-                {"Analiz": f"Vergi sonrası %{ref_vergi_yuzde} (SM_VS = %{ya['i_vs'] * 100:.3f})", "Mevcut EDYM (€/yıl)": f"{ya['edym_a_vs']:,.0f}",
+                {"Analiz": f"Vergi sonrası %{ref_vergi_yuzde} (SM = %{ya['i_vs'] * 100:.3f})", "Mevcut EDYM (€/yıl)": f"{ya['edym_a_vs']:,.0f}",
                  "Aday EDYM (€/yıl)": f"{ya['edym_b_vs']:,.0f}", "ΔİKO": fmt_iko(ya["delta_ivo_vs"]), "Karar": karar_vs},
             ])), unsafe_allow_html=True)
             st.caption(f"Analiz ufku ve aday invertör EDYM'si aynı ekonomik ömürle ({n_omur} yıl) hesaplanır.")
@@ -2579,6 +2770,23 @@ elif gorunum == "Bütçe Kısıtlı Aşamalandırma":
             "yakın olduğundan NBD odaklı çözüm bütçeyi en fazla dolduran kümeye yönelir; bileşik skor, mühendislik önceliklerini "
             "(statik, erişim, gölgelenme) ekonomik katkıyla birlikte yansıtır."
         )
+
+        yo = yakin_optimum_kumeler(koal, faz1_butce, tolerans=0.01)
+        if yo is not None:
+            with st.expander(f"Optimuma %1 yakın alternatif kümeler: {yo['sayi']} küme"):
+                st.markdown(
+                    f"Bütçe altında NBD'si en iyi kümenin en fazla %1 altında kalan **{yo['sayi']}** bina kümesi vardır "
+                    f"(eşik {para(yo['esik'])}). Tek ortalama düzlem (8°, −7,6°) ve doygunluk eğrisi yaklaşıklıkları binalar "
+                    f"arasındaki farkları bu düzeyde örtebileceğinden, bu kümeler arasındaki seçim statik tahkik, erişim ve "
+                    f"saha önceliklerine göre yapılmalıdır. Binaların bu kümelerde yer alma sıklığı:")
+                st.markdown(tablo_html(pd.DataFrame(
+                    [{"Bina": b, "Yer aldığı küme sayısı": n, "Pay (%)": f"{n / yo['sayi'] * 100:.0f}"}
+                     for b, n in sorted(yo["bina_sikligi"].items(), key=lambda kv: -kv[1])])), unsafe_allow_html=True)
+                df_yo = yo["liste"].head(15).copy()
+                df_yo["CAPEX (€)"] = df_yo["CAPEX (€)"].map(lambda v: f"{v:,.0f}")
+                df_yo["NBD (€)"] = df_yo["NBD (€)"].map(lambda v: f"{v:,.0f}")
+                df_yo["Optimuma göre fark (%)"] = df_yo["Optimuma göre fark (%)"].map(lambda v: f"{v:.2f}")
+                st.markdown(tablo_html(df_yo), unsafe_allow_html=True)
 
 # ==============================================================================
 # MODEL DOĞRULAMA (PVsyst VC2 MUTABAKATI)
