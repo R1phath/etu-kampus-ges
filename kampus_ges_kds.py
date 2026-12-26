@@ -1207,6 +1207,48 @@ def karbon_bilancosu(res, bess_kwh, ogrenci=OGRENCI_SAYISI, ef_oz=None, ef_veris
             "ogr_t_25_kapsam2": kapsam2 / ogr}                         # 25 yıllık Kapsam 2, tCO2-eşd./öğrenci
 
 
+# --- HARİTA ALTLIKLARI (KDS kampüs haritası) ---
+ESRI_UYDU_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+ESRI_YOL_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
+ESRI_YER_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
+ESRI_UYDU_ATIF = "Esri World Imagery (Esri, Maxar, Earthstar Geographics ve GIS kullanıcı topluluğu)."
+HARITA_ATIF = {
+    "Uydu görüntüsü": ESRI_UYDU_ATIF,
+    "Uydu + yollar ve yer adları": ESRI_UYDU_ATIF[:-1] + "; yol ve yer adı katmanları: Esri.",
+    "Koyu harita (CARTO)": "© OpenStreetMap katkıcıları, © CARTO.",
+}
+
+# Birbirine yakın binalarda etiket çakışmasını önlemek için etiket konumu: (piksel ofseti, yatay çapa, dikey taban).
+# Belirtilmeyen binaların etiketi noktanın üstünde ortalanır.
+ETIKET_YERLESIMI = {
+    "Kütüphane": ([-13, 0], "end", "center"),
+    "Mühendislik Fakültesi": ([13, 0], "start", "center"),
+    "İktisadi ve İdari Bilimler Fakültesi": ([0, 14], "middle", "top"),
+    "Spor Salonu": ([-13, 0], "end", "center"),
+    "Fen ve Spor Bilimleri Fakültesi": ([0, 14], "middle", "top"),
+    "Yaşam Merkezi": ([-13, 0], "end", "center"),
+    "Sağlık Bilimleri Fakültesi": ([-13, 0], "end", "center"),
+}
+
+
+def harita_stili(secim):
+    """pydeck/Streamlit için MapLibre altlık stili. Uydu seçeneklerinde raster kaynaklı stil JSON'u data: URL'si
+    olarak döner; CARTO seçeneğinde CARTO Dark Matter stil adresi döner."""
+    import json
+    import urllib.parse
+    if secim == "Koyu harita (CARTO)":
+        return "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
+    kaynaklar = {"uydu": {"type": "raster", "tiles": [ESRI_UYDU_URL], "tileSize": 256, "maxzoom": 19,
+                          "attribution": "Esri, Maxar, Earthstar Geographics"}}
+    katmanlar = [{"id": "uydu", "type": "raster", "source": "uydu"}]
+    if secim == "Uydu + yollar ve yer adları":
+        for ad, url in (("yol", ESRI_YOL_URL), ("yer", ESRI_YER_URL)):
+            kaynaklar[ad] = {"type": "raster", "tiles": [url], "tileSize": 256, "maxzoom": 19}
+            katmanlar.append({"id": ad, "type": "raster", "source": ad})
+    stil = {"version": 8, "sources": kaynaklar, "layers": katmanlar}
+    return "data:application/json;charset=utf-8," + urllib.parse.quote(json.dumps(stil))
+
+
 # ==============================================================================
 # ARAYÜZ
 # ==============================================================================
@@ -1747,36 +1789,55 @@ if gorunum == "Ana Karar Destek Ekranı":
                 durum, renk = f"Seçili — {b['kwp']:.2f} kWp, {b['panel']} panel", [230, 40, 40, 255]
             else:
                 durum, renk = f"Uygun, seçili değil — {b['kwp']:.2f} kWp", [60, 140, 230, 230]
-            harita_satirlari.append({"Bina_Adi": b_adi, "Bilgi": durum, "Enlem": b["lat"], "Boylam": b["lon"], "Renk": renk})
+            ofset, capa, taban = ETIKET_YERLESIMI.get(b_adi, ([0, -14], "middle", "bottom"))
+            harita_satirlari.append({"Bina_Adi": b_adi, "Bilgi": durum, "Enlem": b["lat"], "Boylam": b["lon"], "Renk": renk,
+                                     "Ofset": ofset, "Capa": capa, "Taban": taban})
         binalar_df = pd.DataFrame(harita_satirlari)
 
-        esri_uydu = pdk.Layer(
-            "TileLayer",
-            data="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-            max_zoom=19, min_zoom=0
+        # Altlık harita: Streamlit'in pydeck bileşeni altlığı MapLibre stiliyle çizer. deck.gl TileLayer'ı görüntü
+        # karosu çizmediğinden (varsayılan alt katman GeoJSON'dur) uydu görüntüsü raster kaynaklı bir MapLibre stili
+        # olarak verilir; stil JSON'u bir data: URL'sine gömülür (harici stil dosyası gerekmez).
+        altlik_sec = st.radio(
+            "Altlık harita:",
+            ["Uydu görüntüsü", "Uydu + yollar ve yer adları", "Koyu harita (CARTO)"],
+            horizontal=True, key="altlik_harita",
+            help="Uydu altlığı Esri World Imagery karolarıdır; görüntülenmesi için internet bağlantısı gerekir.",
         )
+        bina_etiketi = st.checkbox("Bina adlarını haritada göster", value=True, key="harita_etiket")
+        map_style_sec = harita_stili(altlik_sec)
+
         pin_layer = pdk.Layer(
             "ScatterplotLayer", data=binalar_df, get_position="[Boylam, Enlem]",
             get_fill_color="Renk", get_line_color=[255, 255, 255, 255],
             get_radius=18, get_line_width=3, stroked=True, pickable=True, auto_highlight=True
         )
+        harita_katmanlari = [pin_layer]
+        if bina_etiketi:
+            harita_katmanlari.append(pdk.Layer(
+                "TextLayer", data=binalar_df, get_position="[Boylam, Enlem]", get_text="Bina_Adi",
+                get_size=13, get_color=[255, 255, 255, 255], get_pixel_offset="Ofset",
+                get_text_anchor="Capa", get_alignment_baseline="Taban",
+                character_set=pdk.types.String("auto"),  # Türkçe karakterler (ş, ğ, İ, ı, ö, ü, ç)
+                font_family=pdk.types.String("Arial, Helvetica, sans-serif"), font_weight=700,
+                font_settings={"sdf": True}, outline_width=4, outline_color=[0, 0, 0, 255],
+            ))
         ipucu = {"html": "<b>{Bina_Adi}</b><br/>{Bilgi}", "style": {"backgroundColor": "#1e1e1e", "color": "white"}}
 
         map_col1, map_col2 = st.columns(2)
         with map_col1:
-            st.markdown("**Kuşbakışı (2B) Uydu Görünümü**")
-            r_2d = pdk.Deck(layers=[esri_uydu, pin_layer], map_style=None, tooltip=ipucu,
-                            initial_view_state=pdk.ViewState(latitude=39.921, longitude=41.233, zoom=14.5, pitch=0))
+            st.markdown("**Kuşbakışı (2B) Görünüm**")
+            r_2d = pdk.Deck(layers=harita_katmanlari, map_style=map_style_sec, tooltip=ipucu,
+                            initial_view_state=pdk.ViewState(latitude=39.9232, longitude=41.2326, zoom=14.0, pitch=0))
             st.pydeck_chart(r_2d, **GENIS)
         with map_col2:
-            st.markdown("**Eğimli (3B) Uydu Görünümü**")
-            r_3d = pdk.Deck(layers=[esri_uydu, pin_layer], map_style=None, tooltip=ipucu,
-                            initial_view_state=pdk.ViewState(latitude=39.921, longitude=41.233, zoom=14.5, pitch=55, bearing=-15))
+            st.markdown("**Eğimli (3B) Görünüm**")
+            r_3d = pdk.Deck(layers=harita_katmanlari, map_style=map_style_sec, tooltip=ipucu,
+                            initial_view_state=pdk.ViewState(latitude=39.9210, longitude=41.2342, zoom=14.45, pitch=55, bearing=-15))
             st.pydeck_chart(r_3d, **GENIS)
         st.caption(
             "Kırmızı: seçili binalar · Mavi: uygun ancak seçili olmayan binalar · Gri: kapsam dışı yapılar "
-            "(üzerine gelindiğinde eleme gerekçesi görünür). Uydu görüntüsü: Esri World Imagery "
-            "(Esri, Maxar, Earthstar Geographics ve GIS kullanıcı topluluğu)."
+            "(üzerine gelindiğinde eleme gerekçesi görünür). Altlık: " + HARITA_ATIF[altlik_sec] + " "
+            "3B görünümde Ctrl (Mac'te Cmd) + sürükleme ile döndürülebilir."
         )
         st.markdown(tablo_html(pd.DataFrame(
             [{"Kapsam Dışı Yapı": b, "Eleme Gerekçesi": v["not"]} for b, v in tum_binalar.items() if v["uygun"] == "Hayır"]
